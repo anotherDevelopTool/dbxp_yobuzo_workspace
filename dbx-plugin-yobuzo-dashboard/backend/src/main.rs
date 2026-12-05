@@ -1,0 +1,15 @@
+mod aws;
+mod config;
+mod plugin;
+mod process_util;
+mod salesforce;
+mod ssm;
+
+use dbx_plugin_sdk::{PluginMetadata, PluginServer};
+use plugin::DashboardPlugin;
+
+fn main() -> std::io::Result<()> {
+    let metadata = PluginMetadata::new("io.dbx.yobuzo-dashboard", env!("CARGO_PKG_VERSION"));
+    let plugin = DashboardPlugin::new();
+    PluginServer::new(metadata, plugin).serve()
+}

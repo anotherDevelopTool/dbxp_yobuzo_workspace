@@ -1,0 +1,80 @@
+{
+  "$schema": "https://raw.githubusercontent.com/t8y2/dbx/main/plugins/manifest.schema.json",
+  "manifest_version": 1,
+  "id": "io.dbx.yobuzo-dashboard",
+  "name": "Yobuzo Env Dashboard",
+  "version": "0.1.0",
+  "publisher": "yobuzo",
+  "description": "Manage AWS SSO login, SSM RDS port forwarding, and Salesforce orgs from a YAML-driven dashboard.",
+  "icon": "assets/plugin.svg",
+  "engines": {
+    "dbx": ">=0.5.68",
+    "host_api": "1"
+  },
+  "permissions": ["host.events"],
+  "entrypoints": {
+    "backend": {
+      "protocol_versions": [1],
+      "transport": "stdio-jsonl",
+      "executable": "bin/dbx-plugin-yobuzo-dashboard"
+    },
+    "ui": {
+      "root": "ui",
+      "entry": "ui/index.html"
+    }
+  },
+  "contributions": [
+    {
+      "type": "workbench",
+      "id": "io.dbx.yobuzo-dashboard.workbench",
+      "label": "Env Dashboard",
+      "description": "AWS SSO, SSM port forwarding, and Salesforce orgs.",
+      "icon": "assets/plugin.svg"
+    },
+    {
+      "type": "command",
+      "id": "io.dbx.yobuzo-dashboard.open",
+      "label": "Open Env Dashboard",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "io.dbx.yobuzo-dashboard.workbench",
+        "presentation": "tab",
+        "reuse": "singleton"
+      }
+    },
+    {
+      "type": "menus",
+      "id": "io.dbx.yobuzo-dashboard.menus",
+      "items": [
+        {
+          "location": "commandPalette",
+          "command": "io.dbx.yobuzo-dashboard.open",
+          "group": "navigation",
+          "order": 45
+        },
+        {
+          "location": "appToolbar",
+          "command": "io.dbx.yobuzo-dashboard.open",
+          "group": "navigation",
+          "order": 45,
+          "default_visible": true
+        }
+      ]
+    }
+  ],
+  "localizations": {
+    "zh-CN": {
+      "name": "环境管理 Dashboard",
+      "description": "通过外部 YAML 配置定制布局，集中管理 AWS SSO 登录、RDS 端口转发与 Salesforce 组织。",
+      "contributions": {
+        "io.dbx.yobuzo-dashboard.workbench": {
+          "label": "环境控制台",
+          "description": "管理 AWS SSO、SSM 数据库端口转发与 Salesforce 组织。"
+        },
+        "io.dbx.yobuzo-dashboard.open": {
+          "label": "打开环境控制台"
+        }
+      }
+    }
+  }
+}

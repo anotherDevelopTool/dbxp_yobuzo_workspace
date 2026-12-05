@@ -1,0 +1,58 @@
+version: 1
+settings:
+  awsCliPath: aws
+  sfCliPath: sf
+  awsPollIntervalSec: 60
+  theme: auto
+layout:
+  columns: 12
+  gap: 16
+  sections:
+  - id: aws-sso
+    title: AWS SSO 认证管理
+    type: aws_sso
+    colSpan: 5
+    collapsed: false
+    visible: true
+  - id: ssm-tunnels
+    title: 数据库端口转发 (SSM)
+    type: ssm_tunnels
+    colSpan: 7
+    collapsed: false
+    visible: true
+  - id: sf-orgs
+    title: Salesforce 组织管理 (sf)
+    type: sf_orgs
+    colSpan: 12
+    collapsed: false
+    visible: true
+presets:
+  awsProfiles:
+  - name: new-staging
+    label: Staging (ap-northeast-1)
+    region: ap-northeast-1
+    color: amber
+    description: Yobuzo Staging 环境 SSO Profile
+  ssmTunnels:
+  - id: staging-rds01
+    label: Staging RDS01 (MySQL)
+    profile: new-staging
+    region: ap-northeast-1
+    target: i-01ec0d93f554fe3b4
+    remoteHost: yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com
+    remotePort: 3306
+    localPort: 3305
+    notes: 127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306
+  - id: default-new-staging-readonly
+    label: new-staging-readonly 默认端口转发
+    profile: new-staging-readonly
+    region: ap-northeast-1
+    target: i-01ec0d93f554fe3b4
+    remoteHost: yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com
+    remotePort: 3306
+    localPort: 3305
+    notes: 127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306
+  salesforce:
+    defaultOpenPath: ''
+    hideExpiredScratch: false
+    pinnedAliases: []

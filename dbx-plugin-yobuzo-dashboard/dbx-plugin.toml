@@ -1,0 +1,13 @@
+schema_version = 1
+
+[backend]
+language = "rust"
+directory = "backend"
+binary = "dbx-plugin-yobuzo-dashboard"
+
+[package]
+include = ["assets", "ui", "dashboard.yaml"]
+
+[dev]
+ui_build = ["npm", "run", "build"]
+ui_watch = ["npm", "run", "build:watch"]
