@@ -189,6 +189,24 @@ pub struct SalesforcePreset {
     pub hide_expired_scratch: bool,
     #[serde(default)]
     pub pinned_aliases: Vec<String>,
+    #[serde(default)]
+    pub custom_login_urls: Vec<SfLoginUrlPreset>,
+    #[serde(default)]
+    pub quick_paths: Vec<SfQuickPathPreset>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SfLoginUrlPreset {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SfQuickPathPreset {
+    pub label: String,
+    pub path: String,
 }
 
 pub fn data_dir() -> PathBuf {

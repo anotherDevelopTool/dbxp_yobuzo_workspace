@@ -38,6 +38,44 @@ impl PluginHandler for DashboardPlugin {
         emitter: &PluginEmitter,
     ) -> Result<Value, PluginError> {
         match method {
+            "connection/test" => {
+                let config_path = params
+                    .get("connection")
+                    .and_then(|c| c.get("config"))
+                    .and_then(|cfg| cfg.get("config_path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(p) = config_path {
+                    config::set_custom_config_path(p)?;
+                } else {
+                    config::load_config()?;
+                }
+                Ok(json!({
+                    "success": true,
+                    "message": "Yobuzo 环境配置校验通过"
+                }))
+            }
+            "connection/connect" => {
+                let config_path = params
+                    .get("connection")
+                    .and_then(|c| c.get("config"))
+                    .and_then(|cfg| cfg.get("config_path"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(p) = config_path {
+                    config::set_custom_config_path(p)?;
+                }
+                Ok(json!({
+                    "success": true,
+                    "message": "已连接 Yobuzo 环境"
+                }))
+            }
+            "connection/disconnect" => Ok(json!({
+                "success": true,
+                "message": "已断开 Yobuzo 环境"
+            })),
             "dashboard/config/get" => {
                 let loaded = config::load_config()?;
                 Ok(json!({
@@ -166,17 +204,52 @@ impl PluginHandler for DashboardPlugin {
                 let loaded = config::load_config()?;
                 let alias = params.get("alias").and_then(Value::as_str);
                 let instance_url = params.get("instanceUrl").and_then(Value::as_str);
+                let set_default = params
+                    .get("setDefault")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let set_default_dev_hub = params
+                    .get("setDefaultDevHub")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 salesforce::login_org_web(
                     &loaded.config.settings.sf_cli_path,
                     alias,
                     instance_url,
+                    set_default,
+                    set_default_dev_hub,
                     emitter.clone(),
                 )
+            }
+            "dashboard/sf/display" | "dashboard/sf/refresh" => {
+                let loaded = config::load_config()?;
+                let target = require_str(&params, "target")?;
+                let verbose = params
+                    .get("verbose")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                salesforce::display_org(&loaded.config.settings.sf_cli_path, target, verbose)
+            }
+            "dashboard/sf/alias/set" => {
+                let loaded = config::load_config()?;
+                let alias = require_str(&params, "alias")?;
+                let username = require_str(&params, "username")?;
+                salesforce::set_alias(&loaded.config.settings.sf_cli_path, alias, username)
             }
             "dashboard/sf/set-default" => {
                 let loaded = config::load_config()?;
                 let target = require_str(&params, "target")?;
                 salesforce::set_default_org(&loaded.config.settings.sf_cli_path, target)
+            }
+            "dashboard/sf/set-default-devhub" => {
+                let loaded = config::load_config()?;
+                let target = require_str(&params, "target")?;
+                salesforce::set_default_dev_hub(&loaded.config.settings.sf_cli_path, target)
+            }
+            "dashboard/sf/delete-scratch" => {
+                let loaded = config::load_config()?;
+                let target = require_str(&params, "target")?;
+                salesforce::delete_scratch_org(&loaded.config.settings.sf_cli_path, target)
             }
             "dashboard/sf/logout" => {
                 let loaded = config::load_config()?;

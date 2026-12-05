@@ -5,6 +5,7 @@
   import SfOrgsSection from "./components/SfOrgsSection.svelte";
   import SsmTunnelSection from "./components/SsmTunnelSection.svelte";
 
+  let activePage = $state("aws");
   let configPath = $state("");
   let rawYaml = $state("");
   let config = $state({
@@ -205,15 +206,58 @@
     }
   }
 
-  async function handleSfOpen(target) {
+  async function handleSfOpen(target, path = "") {
     sfBusyTarget = target;
     try {
-      await invoke("dashboard/sf/open", { target });
+      await invoke("dashboard/sf/open", { target, path });
       showToast(`已在浏览器打开 ${target}`, "success");
     } catch (err) {
       showToast(`打开组织失败: ${errMsg(err)}`, "error");
     } finally {
       sfBusyTarget = "";
+    }
+  }
+
+  async function handleSfRefreshToken(target) {
+    sfBusyTarget = target;
+    try {
+      const res = await invoke("dashboard/sf/refresh", { target });
+      if (res.refreshed) {
+        showToast(`${target} Token 已刷新 (${res.org?.connectedStatus || "Connected"})`, "success");
+        await loadSfOrgs(false);
+      } else if (res.needsRelogin) {
+        showToast(`${target} Refresh Token 已失效，请点击「重登」重新浏览器授权`, "error");
+      } else {
+        showToast(`${target} 刷新失败: ${res.error || "未知错误"}`, "error");
+      }
+    } catch (err) {
+      showToast(`刷新 Token 失败: ${errMsg(err)}`, "error");
+    } finally {
+      sfBusyTarget = "";
+    }
+  }
+
+  async function handleSfDisplayOrg(target) {
+    try {
+      const res = await invoke("dashboard/sf/display", { target, verbose: true });
+      if (!res.refreshed) {
+        showToast(`获取详情失败: ${res.error || ""}`, "error");
+        return null;
+      }
+      return res.org || null;
+    } catch (err) {
+      showToast(`获取详情失败: ${errMsg(err)}`, "error");
+      return null;
+    }
+  }
+
+  async function handleSfSetAlias(alias, username) {
+    try {
+      await invoke("dashboard/sf/alias/set", { alias, username });
+      showToast(`已设置别名 ${alias} -> ${username}`, "success");
+      await loadSfOrgs(true);
+    } catch (err) {
+      showToast(`设置别名失败: ${errMsg(err)}`, "error");
     }
   }
 
@@ -230,9 +274,32 @@
     }
   }
 
-  async function handleSfLoginWeb(alias, instanceUrl) {
+  async function handleSfSetDefaultDevHub(target) {
+    sfBusyTarget = target;
     try {
-      await invoke("dashboard/sf/login", { alias, instanceUrl });
+      await invoke("dashboard/sf/set-default-devhub", { target });
+      showToast(`已将 ${target} 设为默认 DevHub`, "success");
+      await loadSfOrgs(true);
+    } catch (err) {
+      showToast(`设置 DevHub 失败: ${errMsg(err)}`, "error");
+    } finally {
+      sfBusyTarget = "";
+    }
+  }
+
+  async function handleSfLoginWeb(
+    alias,
+    instanceUrl,
+    setDefault = false,
+    setDefaultDevHub = false
+  ) {
+    try {
+      await invoke("dashboard/sf/login", {
+        alias,
+        instanceUrl,
+        setDefault,
+        setDefaultDevHub,
+      });
       showToast("已拉起 Salesforce Web OAuth 登录", "info");
     } catch (err) {
       showToast(`Salesforce 登录失败: ${errMsg(err)}`, "error");
@@ -247,6 +314,19 @@
       await loadSfOrgs(true);
     } catch (err) {
       showToast(`登出失败: ${errMsg(err)}`, "error");
+    } finally {
+      sfBusyTarget = "";
+    }
+  }
+
+  async function handleSfDeleteScratch(target) {
+    sfBusyTarget = target;
+    try {
+      await invoke("dashboard/sf/delete-scratch", { target });
+      showToast(`已删除 Scratch Org ${target}`, "success");
+      await loadSfOrgs(true);
+    } catch (err) {
+      showToast(`删除 Scratch 失败: ${errMsg(err)}`, "error");
     } finally {
       sfBusyTarget = "";
     }
@@ -298,16 +378,98 @@
     collapsedMap = { ...collapsedMap, [id]: !collapsedMap[id] };
   }
 
-  let visibleSections = $derived(
-    (config.layout?.sections || []).filter((s) => s.visible !== false)
-  );
+  let visibleSections = $derived.by(() => {
+    const allowedTypes =
+      activePage === "sf" ? ["sf_orgs"] : ["aws_sso", "ssm_tunnels"];
+    const configured = (config.layout?.sections || []).filter(
+      (s) => s.visible !== false && allowedTypes.includes(s.type)
+    );
+    if (configured.length > 0) {
+      return configured;
+    }
+    if (activePage === "sf") {
+      return [
+        {
+          id: "sf-orgs",
+          title: "Salesforce 组织管理 (sf)",
+          type: "sf_orgs",
+          colSpan: config.layout?.columns || 12,
+          collapsed: false,
+          visible: true,
+        },
+      ];
+    }
+    return [
+      {
+        id: "aws-sso",
+        title: "AWS SSO 认证管理",
+        type: "aws_sso",
+        colSpan: 5,
+        collapsed: false,
+        visible: true,
+      },
+      {
+        id: "ssm-tunnels",
+        title: "数据库端口转发 (SSM)",
+        type: "ssm_tunnels",
+        colSpan: 7,
+        collapsed: false,
+        visible: true,
+      },
+    ];
+  });
 
   let unlistenEvents = null;
 
+  function resolveActivePage() {
+    const cid = window.dbxPlugin?.contributionId || "";
+    const ctx = window.dbxPlugin?.context || {};
+    const pageParam = new URLSearchParams(window.location.search).get("page");
+    if (
+      cid === "io.dbx.yobuzo-dashboard.sf" ||
+      ctx?.databaseType === "yobuzo-sf" ||
+      ctx?.connection?.plugin_connection_type === "yobuzo-sf" ||
+      (!cid && pageParam === "sf")
+    ) {
+      return "sf";
+    }
+    return "aws";
+  }
+
   onMount(async () => {
+    if (typeof window.dbxPlugin?.ready === "function") {
+      try {
+        await window.dbxPlugin.ready();
+      } catch {
+        // Ignore
+      }
+    } else if (window.dbxPlugin?.ready && typeof window.dbxPlugin.ready.then === "function") {
+      try {
+        await window.dbxPlugin.ready;
+      } catch {
+        // Ignore
+      }
+    }
+    activePage = resolveActivePage();
+
+    if (typeof window.dbxPlugin?.onInit === "function") {
+      window.dbxPlugin.onInit(() => {
+        const next = resolveActivePage();
+        if (next !== activePage) {
+          activePage = next;
+          if (next === "sf") loadSfOrgs(true);
+          else Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+        }
+      });
+    }
+
     try {
       await loadConfig();
-      await Promise.all([loadAwsProfiles(), loadSsmTunnels(), loadSfOrgs(true)]);
+      if (activePage === "sf") {
+        await loadSfOrgs(true);
+      } else {
+        await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+      }
     } catch (err) {
       showToast(`初始化失败: ${errMsg(err)}`, "error");
     }
@@ -360,7 +522,9 @@
 <div class="app-shell">
   <header class="topbar">
     <div class="topbar-left">
-      <h1>Yobuzo 环境管理控制台</h1>
+      <h1>
+        {activePage === "sf" ? "Salesforce 组织管理" : "AWS 环境管理 (SSO & SSM)"}
+      </h1>
       {#if configPath}
         <span class="config-pill" title={configPath}>
           配置: {configPath.split(/[\\/]/).pop()}
@@ -430,13 +594,20 @@
           {:else if section.type === "sf_orgs"}
             <SfOrgsSection
               orgs={sfOrgs}
+              sfPreset={config.presets?.salesforce || {}}
               loading={sfLoading}
               busyTarget={sfBusyTarget}
               onRefresh={loadSfOrgs}
               onOpen={handleSfOpen}
+              onRefreshToken={handleSfRefreshToken}
+              onDisplayOrg={handleSfDisplayOrg}
+              onSetAlias={handleSfSetAlias}
               onSetDefault={handleSfSetDefault}
+              onSetDefaultDevHub={handleSfSetDefaultDevHub}
               onLoginWeb={handleSfLoginWeb}
               onLogout={handleSfLogout}
+              onDeleteScratch={handleSfDeleteScratch}
+              onCopyText={copyText}
             />
           {:else}
             <div class="empty-state">未知模块类型: <code>{section.type}</code></div>
@@ -524,6 +695,8 @@
   .topbar-right {
     display: flex;
     gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
   }
 
   .config-pill {
@@ -914,6 +1087,35 @@
 
   :global(.sf-table tbody tr.is-selected td:first-child) {
     box-shadow: inset 3px 0 0 var(--accent);
+  }
+
+  :global(.check-inline) {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  :global(.quick-select) {
+    width: auto;
+    padding: 4px 6px;
+  }
+
+  :global(.detail-grid) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 6px 12px;
+  }
+
+  :global(.detail-wide) {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   :global(.sf-name) {

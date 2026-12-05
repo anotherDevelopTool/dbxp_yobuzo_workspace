@@ -56,3 +56,19 @@ presets:
     defaultOpenPath: ''
     hideExpiredScratch: false
     pinnedAliases: []
+    customLoginUrls:
+      - label: Production
+        url: https://login.salesforce.com
+      - label: Sandbox
+        url: https://test.salesforce.com
+    quickPaths:
+      - label: Setup 首页
+        path: /lightning/setup/SetupOneHome/home
+      - label: Object Manager
+        path: /lightning/setup/ObjectManager/home
+      - label: Apex Classes
+        path: /lightning/setup/ApexClasses/home
+      - label: Debug Logs
+        path: /lightning/setup/ApexDebugLogs/home
+      - label: Developer Console
+        path: /_ui/common/apex/debug/ApexCSIPage

@@ -232,6 +232,8 @@ pub fn login_org_web(
     sf_cli: &str,
     alias: Option<&str>,
     instance_url: Option<&str>,
+    set_default: bool,
+    set_default_dev_hub: bool,
     emitter: PluginEmitter,
 ) -> Result<Value, PluginError> {
     let mut args: Vec<String> = vec!["org".into(), "login".into(), "web".into()];
@@ -242,6 +244,12 @@ pub fn login_org_web(
     if let Some(u) = instance_url.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("-r".into());
         args.push(u.to_string());
+    }
+    if set_default {
+        args.push("--set-default".into());
+    }
+    if set_default_dev_hub {
+        args.push("--set-default-dev-hub".into());
     }
 
     let cli = sf_cli.to_string();
@@ -298,6 +306,127 @@ pub fn set_default_org(sf_cli: &str, target: &str) -> Result<Value, PluginError>
     }
 
     Ok(json!({ "success": true, "target": target_trimmed }))
+}
+
+pub fn set_default_dev_hub(sf_cli: &str, target: &str) -> Result<Value, PluginError> {
+    let target_trimmed = target.trim();
+    if target_trimmed.is_empty() {
+        return Err(PluginError::new(-32602, "Target DevHub 不能为空"));
+    }
+    let kv = format!("target-dev-hub={target_trimmed}");
+    let output = hidden_command(sf_cli)
+        .args(["config", "set", &kv, "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| PluginError::new(-32000, format!("执行 sf config set 失败: {err}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(PluginError::new(-32000, stderr));
+    }
+
+    Ok(json!({ "success": true, "target": target_trimmed }))
+}
+
+pub fn display_org(sf_cli: &str, target: &str, verbose: bool) -> Result<Value, PluginError> {
+    let target_trimmed = target.trim();
+    if target_trimmed.is_empty() {
+        return Err(PluginError::new(-32602, "Target org 不能为空"));
+    }
+
+    let mut args = vec!["org", "display", "-o", target_trimmed, "--json"];
+    if verbose {
+        args.push("--verbose");
+    }
+
+    let output = hidden_command(sf_cli)
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| PluginError::new(-32000, format!("执行 sf org display 失败: {err}")))?;
+
+    let stdout_str = String::from_utf8_lossy(&output.stdout);
+    let parsed_root: Option<Value> = extract_json_object(&stdout_str)
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+
+    if !output.status.success() {
+        let msg = parsed_root
+            .as_ref()
+            .and_then(|v| v.get("message").and_then(Value::as_str))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                if err.is_empty() {
+                    "sf org display 失败".to_string()
+                } else {
+                    err
+                }
+            });
+        let lower = msg.to_lowercase();
+        let needs_relogin = lower.contains("refreshtoken")
+            || lower.contains("refresh token")
+            || lower.contains("invalid_grant")
+            || lower.contains("expired access/refresh token");
+        return Ok(json!({
+            "refreshed": false,
+            "needsRelogin": needs_relogin,
+            "target": target_trimmed,
+            "error": msg,
+        }));
+    }
+
+    let result = parsed_root
+        .as_ref()
+        .and_then(|v| v.get("result"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+
+    Ok(json!({
+        "refreshed": true,
+        "needsRelogin": false,
+        "target": target_trimmed,
+        "org": result,
+    }))
+}
+
+pub fn set_alias(sf_cli: &str, alias: &str, username: &str) -> Result<Value, PluginError> {
+    let alias_trimmed = alias.trim();
+    let user_trimmed = username.trim();
+    if alias_trimmed.is_empty() || user_trimmed.is_empty() {
+        return Err(PluginError::new(-32602, "Alias 和 Username 不能为空"));
+    }
+    let kv = format!("{alias_trimmed}={user_trimmed}");
+    let output = hidden_command(sf_cli)
+        .args(["alias", "set", &kv, "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| PluginError::new(-32000, format!("执行 sf alias set 失败: {err}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(PluginError::new(-32000, stderr));
+    }
+
+    Ok(json!({ "success": true, "alias": alias_trimmed, "username": user_trimmed }))
+}
+
+pub fn delete_scratch_org(sf_cli: &str, target: &str) -> Result<Value, PluginError> {
+    let target_trimmed = target.trim();
+    if target_trimmed.is_empty() {
+        return Err(PluginError::new(-32602, "Target org 不能为空"));
+    }
+    let output = hidden_command(sf_cli)
+        .args(["org", "delete", "scratch", "-o", target_trimmed, "--no-prompt", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| PluginError::new(-32000, format!("执行 sf org delete scratch 失败: {err}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(PluginError::new(-32000, stderr));
+    }
+
+    Ok(json!({ "deleted": true, "target": target_trimmed }))
 }
 
 pub fn logout_org(sf_cli: &str, target: &str) -> Result<Value, PluginError> {
