@@ -30,7 +30,7 @@
       "label": "AWS Env (SSO & SSM)",
       "icon": "assets/plugin.svg",
       "database_type": "yobuzo-aws",
-      "description": "Manage AWS SSO login and SSM RDS port forwarding.",
+      "description": "Manage AWS SSO login and SSM RDS port forwarding scoped by AWS Account.",
       "workbench": "io.dbx.yobuzo-dashboard.aws",
       "capabilities": ["test", "connect", "disconnect"],
       "fields": [
@@ -41,6 +41,22 @@
           "default": "AWS 环境",
           "binding": "name",
           "required": true
+        },
+        {
+          "key": "aws_account_id",
+          "label": "AWS Account ID (Optional)",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "placeholder": "795834144449 (leave empty for all)"
+        },
+        {
+          "key": "aws_profile_filter",
+          "label": "Profile Name Filter (Optional)",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "placeholder": "e.g. staging"
         },
         {
           "key": "config_path",
@@ -58,7 +74,7 @@
       "label": "Salesforce Orgs",
       "icon": "assets/plugin.svg",
       "database_type": "yobuzo-sf",
-      "description": "Manage Salesforce CLI (sf) orgs.",
+      "description": "Manage Salesforce CLI (sf) orgs filtered by org types.",
       "workbench": "io.dbx.yobuzo-dashboard.sf",
       "capabilities": ["test", "connect", "disconnect"],
       "fields": [
@@ -69,6 +85,41 @@
           "default": "Salesforce 环境",
           "binding": "name",
           "required": true
+        },
+        {
+          "key": "include_production",
+          "label": "Include Production / Org",
+          "type": "boolean",
+          "default": true,
+          "binding": "config"
+        },
+        {
+          "key": "include_sandbox",
+          "label": "Include Sandbox",
+          "type": "boolean",
+          "default": true,
+          "binding": "config"
+        },
+        {
+          "key": "include_scratch",
+          "label": "Include Scratch Orgs",
+          "type": "boolean",
+          "default": true,
+          "binding": "config"
+        },
+        {
+          "key": "include_devhub",
+          "label": "Include DevHub",
+          "type": "boolean",
+          "default": true,
+          "binding": "config"
+        },
+        {
+          "key": "hide_expired",
+          "label": "Hide Expired Orgs by Default",
+          "type": "boolean",
+          "default": false,
+          "binding": "config"
         },
         {
           "key": "config_path",
@@ -190,17 +241,24 @@
       "contributions": {
         "io.dbx.yobuzo-dashboard.conn-aws": {
           "label": "AWS 环境",
-          "description": "管理 AWS SSO 登录与 SSM 数据库端口转发。",
+          "description": "按 AWS 账号过滤管理 AWS SSO 登录与 SSM 数据库端口转发。",
           "fields": {
             "display_name": { "label": "连接名称" },
+            "aws_account_id": { "label": "AWS Account ID（可选，留空显示全部）" },
+            "aws_profile_filter": { "label": "Profile 名称过滤（可选）" },
             "config_path": { "label": "外部 YAML 配置路径（可选）" }
           }
         },
         "io.dbx.yobuzo-dashboard.conn-sf": {
           "label": "Salesforce 环境",
-          "description": "查看并管理 Salesforce CLI (sf) 组织。",
+          "description": "按勾选的组织类型过滤并管理 Salesforce CLI (sf) 组织。",
           "fields": {
             "display_name": { "label": "连接名称" },
+            "include_production": { "label": "包含 Production / Org" },
+            "include_sandbox": { "label": "包含 Sandbox" },
+            "include_scratch": { "label": "包含 Scratch Org" },
+            "include_devhub": { "label": "包含 DevHub" },
+            "hide_expired": { "label": "默认隐藏已过期组织" },
             "config_path": { "label": "外部 YAML 配置路径（可选）" }
           }
         },

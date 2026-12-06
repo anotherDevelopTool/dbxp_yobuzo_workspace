@@ -6,6 +6,8 @@
   import SsmTunnelSection from "./components/SsmTunnelSection.svelte";
 
   let activePage = $state("aws");
+  let connectionId = $state("");
+  let connectionScope = $state(null);
   let configPath = $state("");
   let rawYaml = $state("");
   let config = $state({
@@ -67,14 +69,50 @@
     collapsedMap = nextCollapsed;
   }
 
+  async function loadScope() {
+    if (!connectionId) {
+      connectionScope = null;
+      return;
+    }
+    try {
+      const res = await invoke("dashboard/connection/scope", { connectionId });
+      connectionScope = res.scope || null;
+    } catch {
+      connectionScope = null;
+    }
+  }
+
+  function updateHostTitle() {
+    if (typeof window.dbxPlugin?.setTitle !== "function") return;
+    if (activePage === "sf") {
+      const base = connectionScope?.name || "Salesforce 组织";
+      const okCount = sfOrgs.filter(
+        (o) => (o.connectedStatus || "").toLowerCase() === "connected"
+      ).length;
+      if (sfOrgs.length > 0) {
+        window.dbxPlugin.setTitle(`${base} (${okCount}/${sfOrgs.length})`).catch(() => {});
+      }
+    } else {
+      const base = connectionScope?.name || "AWS 环境";
+      const okCount = awsProfiles.filter((p) => p.status === "valid").length;
+      if (awsProfiles.length > 0) {
+        window.dbxPlugin.setTitle(`${base} (${okCount}/${awsProfiles.length})`).catch(() => {});
+      }
+    }
+  }
+
   async function loadAwsProfiles() {
     awsLoading = true;
     try {
-      const res = await invoke("dashboard/aws/profiles");
+      const res = await invoke("dashboard/aws/profiles", { connectionId });
       awsProfiles = res.profiles || [];
-      if (!selectedProfile && awsProfiles.length > 0) {
+      if (
+        awsProfiles.length > 0 &&
+        (!selectedProfile || !awsProfiles.some((p) => p.name === selectedProfile))
+      ) {
         selectedProfile = awsProfiles[0].name;
       }
+      updateHostTitle();
     } catch (err) {
       showToast(`加载 AWS Profile 失败: ${errMsg(err)}`, "error");
     } finally {
@@ -84,7 +122,7 @@
 
   async function loadSsmTunnels() {
     try {
-      const res = await invoke("dashboard/ssm/list");
+      const res = await invoke("dashboard/ssm/list", { connectionId });
       ssmTunnels = res.tunnels || [];
     } catch (err) {
       showToast(`加载 SSM 隧道失败: ${errMsg(err)}`, "error");
@@ -94,8 +132,12 @@
   async function loadSfOrgs(skipConnectionStatus = true) {
     sfLoading = true;
     try {
-      const res = await invoke("dashboard/sf/orgs", { skipConnectionStatus });
+      const res = await invoke("dashboard/sf/orgs", {
+        skipConnectionStatus,
+        connectionId,
+      });
       sfOrgs = res.orgs || [];
+      updateHostTitle();
     } catch (err) {
       showToast(`加载 Salesforce 组织失败: ${errMsg(err)}`, "error");
     } finally {
@@ -451,19 +493,25 @@
       }
     }
     activePage = resolveActivePage();
+    connectionId = window.dbxPlugin?.context?.connectionId || "";
 
     if (typeof window.dbxPlugin?.onInit === "function") {
       window.dbxPlugin.onInit(() => {
         const next = resolveActivePage();
-        if (next !== activePage) {
+        const nextConn = window.dbxPlugin?.context?.connectionId || "";
+        if (next !== activePage || nextConn !== connectionId) {
           activePage = next;
-          if (next === "sf") loadSfOrgs(true);
-          else Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+          connectionId = nextConn;
+          loadScope().then(() => {
+            if (next === "sf") loadSfOrgs(true);
+            else Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+          });
         }
       });
     }
 
     try {
+      await loadScope();
       await loadConfig();
       if (activePage === "sf") {
         await loadSfOrgs(true);
@@ -523,8 +571,30 @@
   <header class="topbar">
     <div class="topbar-left">
       <h1>
-        {activePage === "sf" ? "Salesforce 组织管理" : "AWS 环境管理 (SSO & SSM)"}
+        {#if connectionScope?.name}
+          {connectionScope.name}
+        {:else}
+          {activePage === "sf" ? "Salesforce 组织管理" : "AWS 环境管理 (SSO & SSM)"}
+        {/if}
       </h1>
+      {#if activePage === "aws" && connectionScope?.awsAccountId}
+        <span class="badge badge-info">Account: {connectionScope.awsAccountId}</span>
+      {/if}
+      {#if activePage === "aws" && connectionScope?.awsProfileFilter}
+        <span class="tag">Filter: {connectionScope.awsProfileFilter}</span>
+      {/if}
+      {#if activePage === "sf" && connectionScope}
+        <span class="badge badge-info">
+          {[
+            connectionScope.includeProduction ? "Org" : null,
+            connectionScope.includeSandbox ? "Sandbox" : null,
+            connectionScope.includeScratch ? "Scratch" : null,
+            connectionScope.includeDevHub ? "DevHub" : null,
+          ]
+            .filter(Boolean)
+            .join(" · ") || "未启用类型"}
+        </span>
+      {/if}
       {#if configPath}
         <span class="config-pill" title={configPath}>
           配置: {configPath.split(/[\\/]/).pop()}
@@ -595,6 +665,7 @@
             <SfOrgsSection
               orgs={sfOrgs}
               sfPreset={config.presets?.salesforce || {}}
+              {connectionScope}
               loading={sfLoading}
               busyTarget={sfBusyTarget}
               onRefresh={loadSfOrgs}

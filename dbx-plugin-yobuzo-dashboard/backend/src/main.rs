@@ -3,6 +3,7 @@ mod config;
 mod plugin;
 mod process_util;
 mod salesforce;
+mod scope;
 mod ssm;
 
 use dbx_plugin_sdk::{PluginMetadata, PluginServer};

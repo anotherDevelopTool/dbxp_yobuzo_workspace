@@ -4,11 +4,13 @@ use serde_json::{json, Value};
 use crate::aws::{self, AwsLoginManager};
 use crate::config::{self, SsmTunnelPreset};
 use crate::salesforce;
+use crate::scope::{ConnectionScope, ScopeStore};
 use crate::ssm::{TunnelManager, TunnelParams};
 
 pub struct DashboardPlugin {
     aws: AwsLoginManager,
     tunnels: TunnelManager,
+    scopes: ScopeStore,
 }
 
 impl DashboardPlugin {
@@ -16,7 +18,15 @@ impl DashboardPlugin {
         Self {
             aws: AwsLoginManager::new(),
             tunnels: TunnelManager::new(),
+            scopes: ScopeStore::load(),
         }
+    }
+
+    fn scope_from_params(&self, params: &Value) -> Option<ConnectionScope> {
+        params
+            .get("connectionId")
+            .and_then(Value::as_str)
+            .and_then(|id| self.scopes.get(id))
     }
 }
 
@@ -39,15 +49,27 @@ impl PluginHandler for DashboardPlugin {
     ) -> Result<Value, PluginError> {
         match method {
             "connection/test" => {
-                let config_path = params
-                    .get("connection")
-                    .and_then(|c| c.get("config"))
-                    .and_then(|cfg| cfg.get("config_path"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(p) = config_path {
-                    config::set_custom_config_path(p)?;
+                let conn = params.get("connection").unwrap_or(&Value::Null);
+                let scope = ConnectionScope::from_connection_json(conn);
+                if let Some(ref sc) = scope {
+                    if !sc.config_path.is_empty() {
+                        config::set_custom_config_path(&sc.config_path)?;
+                    } else {
+                        config::load_config()?;
+                    }
+                    if !sc.aws_account_id.is_empty() {
+                        let loaded = config::load_config()?;
+                        let profiles = self.aws.list_profiles(&loaded.config.presets.aws_profiles);
+                        let has_match = profiles
+                            .iter()
+                            .any(|p| sc.matches_aws_profile(&p.name, p.sso_account_id.as_deref()));
+                        if !has_match {
+                            return Ok(json!({
+                                "success": false,
+                                "message": format!("未在 ~/.aws/config 中找到 Account ID 为 {} 的 Profile", sc.aws_account_id)
+                            }));
+                        }
+                    }
                 } else {
                     config::load_config()?;
                 }
@@ -57,15 +79,11 @@ impl PluginHandler for DashboardPlugin {
                 }))
             }
             "connection/connect" => {
-                let config_path = params
-                    .get("connection")
-                    .and_then(|c| c.get("config"))
-                    .and_then(|cfg| cfg.get("config_path"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty());
-                if let Some(p) = config_path {
-                    config::set_custom_config_path(p)?;
+                let conn = params.get("connection").unwrap_or(&Value::Null);
+                if let Some(sc) = self.scopes.upsert_from_connection(conn) {
+                    if !sc.config_path.is_empty() {
+                        config::set_custom_config_path(&sc.config_path)?;
+                    }
                 }
                 Ok(json!({
                     "success": true,
@@ -76,6 +94,10 @@ impl PluginHandler for DashboardPlugin {
                 "success": true,
                 "message": "已断开 Yobuzo 环境"
             })),
+            "dashboard/connection/scope" => {
+                let scope = self.scope_from_params(&params);
+                Ok(json!({ "scope": scope }))
+            }
             "dashboard/config/get" => {
                 let loaded = config::load_config()?;
                 Ok(json!({
@@ -110,7 +132,12 @@ impl PluginHandler for DashboardPlugin {
             }
             "dashboard/aws/profiles" => {
                 let loaded = config::load_config()?;
-                let profiles = self.aws.list_profiles(&loaded.config.presets.aws_profiles);
+                let mut profiles = self.aws.list_profiles(&loaded.config.presets.aws_profiles);
+                if let Some(scope) = self.scope_from_params(&params) {
+                    profiles.retain(|p| {
+                        scope.matches_aws_profile(&p.name, p.sso_account_id.as_deref())
+                    });
+                }
                 Ok(json!({ "profiles": profiles }))
             }
             "dashboard/aws/verify" => {
@@ -131,7 +158,17 @@ impl PluginHandler for DashboardPlugin {
             }
             "dashboard/ssm/list" => {
                 let loaded = config::load_config()?;
-                let tunnels = self.tunnels.list(&loaded.config.presets.ssm_tunnels);
+                let mut tunnels = self.tunnels.list(&loaded.config.presets.ssm_tunnels);
+                if let Some(scope) = self.scope_from_params(&params) {
+                    let allowed_profiles: std::collections::HashSet<String> = self
+                        .aws
+                        .list_profiles(&loaded.config.presets.aws_profiles)
+                        .into_iter()
+                        .filter(|p| scope.matches_aws_profile(&p.name, p.sso_account_id.as_deref()))
+                        .map(|p| p.name)
+                        .collect();
+                    tunnels.retain(|t| allowed_profiles.contains(&t.profile));
+                }
                 Ok(json!({ "tunnels": tunnels }))
             }
             "dashboard/ssm/start" => {
@@ -179,12 +216,15 @@ impl PluginHandler for DashboardPlugin {
                     .get("skipConnectionStatus")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let orgs = salesforce::list_orgs(
+                let mut orgs = salesforce::list_orgs(
                     &loaded.config.settings.sf_cli_path,
                     skip_status,
                     &loaded.config.presets.salesforce.pinned_aliases,
                     loaded.config.presets.salesforce.hide_expired_scratch,
                 )?;
+                if let Some(scope) = self.scope_from_params(&params) {
+                    orgs.retain(|o| scope.matches_sf_category(&o.category));
+                }
                 Ok(json!({ "orgs": orgs }))
             }
             "dashboard/sf/open" => {

@@ -15,6 +15,7 @@
   let {
     orgs = [],
     sfPreset = {},
+    connectionScope = null,
     loading = false,
     busyTarget = "",
     onRefresh,
@@ -33,6 +34,24 @@
   let query = $state("");
   let categoryFilter = $state("ALL");
   let hideExpired = $state(false);
+  let scopeInitialized = false;
+
+  $effect(() => {
+    if (connectionScope && !scopeInitialized) {
+      hideExpired = Boolean(connectionScope.hideExpired);
+      scopeInitialized = true;
+    }
+  });
+
+  let allowedCategories = $derived.by(() => {
+    if (!connectionScope) return ["Org", "Sandbox", "Scratch", "DevHub"];
+    const list = [];
+    if (connectionScope.includeProduction) list.push("Org");
+    if (connectionScope.includeSandbox) list.push("Sandbox");
+    if (connectionScope.includeScratch) list.push("Scratch");
+    if (connectionScope.includeDevHub) list.push("DevHub");
+    return list;
+  });
   let loginModalOpen = $state(false);
   let newAlias = $state("");
   let newInstanceUrl = $state("https://login.salesforce.com");
@@ -140,10 +159,9 @@
       />
       <select class="input select-sm" bind:value={categoryFilter}>
         <option value="ALL">全部分类</option>
-        <option value="Org">Org</option>
-        <option value="Sandbox">Sandbox</option>
-        <option value="Scratch">Scratch</option>
-        <option value="DevHub">DevHub</option>
+        {#each allowedCategories as cat}
+          <option value={cat}>{cat}</option>
+        {/each}
       </select>
       <label class="check-inline">
         <input type="checkbox" bind:checked={hideExpired} />
