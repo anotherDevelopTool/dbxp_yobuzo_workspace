@@ -48,6 +48,7 @@
   let bootError = $state("");
   let capturing = $state(false);
   let captureMode = $state("");
+  let captureGeneration = 0;
   let recording = $state(false);
   let recordingBusy = $state(false);
   let recordingElapsedMs = $state(0);
@@ -715,6 +716,7 @@
     if (recording || recordingBusy) return;
     if (!(await ensurePermissionForCapture())) return;
 
+    const gen = ++captureGeneration;
     capturing = true;
     captureMode = mode;
     bootError = "";
@@ -739,6 +741,7 @@
         windowId: Number.isFinite(selectedWindow) ? selectedWindow : undefined,
         delaySecs: Number(options.delaySecs) || 0,
       });
+      if (gen !== captureGeneration) return;
       if (result?.cancelled) {
         showToast(text.cancelled);
         return;
@@ -759,6 +762,7 @@
         await loadList();
       }
     } catch (error) {
+      if (gen !== captureGeneration) return;
       const message = friendlyError(error, text);
       bootError = message;
       if (/permission|Screen Recording|屏幕录制/i.test(error?.message || String(error))) {
@@ -766,8 +770,48 @@
       }
       showToast(`${text.error}: ${message}`);
     } finally {
+      if (gen === captureGeneration) {
+        capturing = false;
+        captureMode = "";
+      }
+    }
+  }
+
+  function onWindowKeydown(event) {
+    if (event.key !== "Escape") return;
+    if (
+      annotateItem ||
+      preview ||
+      settingsOpen ||
+      clearOpen ||
+      permissionConfirmOpen
+    ) {
+      return;
+    }
+    if (delayCountdownOpen) {
+      event.preventDefault();
+      cancelDelayedCapture();
+      return;
+    }
+    if (displayPickerOpen) {
+      event.preventDefault();
+      displayPickerLoading = false;
+      displayPickerOpen = false;
+      return;
+    }
+    if (windowPickerOpen) {
+      event.preventDefault();
+      windowPreviewGeneration += 1;
+      windowPickerLoading = false;
+      windowPickerOpen = false;
+      return;
+    }
+    if (capturing) {
+      event.preventDefault();
+      captureGeneration += 1;
       capturing = false;
       captureMode = "";
+      showToast(text.cancelled);
     }
   }
 
@@ -1179,12 +1223,15 @@
   <title>{text.title}</title>
 </svelte:head>
 
+<svelte:window onkeydown={onWindowKeydown} />
+
 <div class="app">
   <div class="toolbar">
     <div class="toolbar-row capture-row">
       <div class="actions">
         <button
           class="btn"
+          class:active={displayPickerOpen || (capturing && captureMode === "display")}
           type="button"
           disabled={capturing || recording || recordingBusy || delayCountdownOpen}
           onclick={openDisplayPicker}
@@ -1203,6 +1250,7 @@
         </button>
         <button
           class="btn"
+          class:active={windowPickerOpen || (capturing && captureMode === "window")}
           type="button"
           disabled={capturing || recording || recordingBusy || delayCountdownOpen}
           onclick={openWindowPicker}
@@ -1221,6 +1269,7 @@
         </button>
         <button
           class="btn"
+          class:active={capturing && captureMode === "region"}
           type="button"
           disabled={capturing || recording || recordingBusy || delayCountdownOpen}
           onclick={() => runCapture("region")}
@@ -1239,6 +1288,7 @@
         </button>
         <button
           class="btn"
+          class:active={delayCountdownOpen || (capturing && captureMode === "delay")}
           type="button"
           disabled={capturing || recording || recordingBusy || delayCountdownOpen}
           onclick={startDelayedCapture}
@@ -1603,6 +1653,13 @@
     flex-shrink: 0;
   }
 
+  .btn.active {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    font-weight: 600;
+  }
+
   .btn.recording {
     color: #fff;
     border-color: color-mix(in srgb, var(--danger) 70%, transparent);
@@ -1612,6 +1669,10 @@
   .btn:disabled {
     opacity: 0.55;
     cursor: wait;
+  }
+
+  .btn.active:disabled {
+    opacity: 0.9;
   }
 
   .search {
