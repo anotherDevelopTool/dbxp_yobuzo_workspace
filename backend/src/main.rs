@@ -10,6 +10,8 @@ mod record;
 mod reveal;
 mod store;
 mod util;
+#[cfg(windows)]
+mod win_region;
 mod window_filter;
 
 use std::sync::{Arc, Mutex};

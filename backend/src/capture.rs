@@ -375,7 +375,7 @@ fn capture_region_macos() -> Result<CaptureImage, PluginError> {
 
 #[cfg(target_os = "windows")]
 fn capture_region_windows() -> Result<CaptureImage, PluginError> {
-    use interactive_screenshot::{start_capture, CaptureOutcome};
+    use crate::win_region::{start_capture, CaptureOutcome};
 
     match start_capture() {
         Ok(CaptureOutcome::Captured { rgba, width, height }) => {

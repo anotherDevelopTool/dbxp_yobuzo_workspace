@@ -426,12 +426,12 @@ dependencies = [
  "dbx-plugin-sdk",
  "fs2",
  "image",
- "interactive-screenshot",
  "minimp4",
  "openh264",
  "serde",
  "serde_json",
  "uuid",
+ "windows 0.52.0",
  "xcap",
 ]
 
@@ -955,17 +955,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
-]
-
-[[package]]
-name = "interactive-screenshot"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3cd6257fd7226ef91ad4bc3a631e805ccc4c7871e7285a10dedb3c2cb416b113"
-dependencies = [
- "log",
- "thiserror",
- "windows 0.52.0",
 ]
 
 [[package]]
