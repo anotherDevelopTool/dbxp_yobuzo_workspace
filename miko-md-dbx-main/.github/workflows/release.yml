@@ -1,0 +1,659 @@
+# 发版流水线：推 tag v* 触发，或在 Actions 页手动 dispatch。
+#
+# 与「main 推送」的分工：
+#   · push main / PR  → ci.yml（代码检查 + 编译检查），不产出任何制品；
+#   · 推 tag v*       → 本文件（集成测试 → 安全扫描 → 正式制品构建 → 变更记录 → 发布包）。
+#
+# 为什么发版不放 main 推送：main 上每一次提交都自动发版会让"发过什么"变得不可追溯，
+# 也让版本号被机器自动递增。现在版本号必须在 manifest.json 里先定好、打完 tag 才发；
+# 手动 dispatch 时若指定了不同版本，会先跑 bump-release.sh 同步 manifest 与后端身份再打 tag。
+#
+# 流水线闸门（任一失败即整次不发版）：
+#   prepare            版本与 tag 对齐、构建矩阵与期望平台一致
+#   checks             （复用 ci.yml）代码检查 + 编译检查
+#   integration-tests  smoke.py 契约测试 + 三个 jsdom UI 测试
+#   security-scan      govulncheck + gitleaks + npm audit
+#   build              5 平台正式制品，产出 .dbxp / .artifact.json
+#   package            制品审计 → 变更记录 → Release Notes → 发布包 → 上传并发布
+#
+# 产物：
+#   dist/<id>-<version>-<target>.dbxp         各平台未签名候选包
+#   dist/<id>-<version>-<target>.artifact.json 对应元数据
+#   release-assets/release-candidates.json     供 dbx-store 同步
+#   release-assets/CHANGELOG.md                版本变更记录
+#   release-assets/SHA256SUMS                  全资产校验和
+#   dist/<id>-<version>-release.zip            完整发布包
+#
+# 候选包本身不签名：审核通过后由 dbx-store 的受保护工作流签 Ed25519。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "指定版本号（留空＝用 manifest.json 的版本；与当前不同则先同步版本并打 tag）"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # 固定分组，不用 github.ref：dispatch 时 ref 是 refs/heads/main，而 prepare 里
+  # push 的 tag 会另起一次 push:tags 运行（ref 是 refs/tags/vX）。按 ref 分组等于
+  # 放任两条流水线各建一次 Release、各传一遍资产，最后撞 already_exists 的 422。
+  # 固定分组让同仓库的发版串行，后来者等前一条跑完。
+  group: release-pipeline
+  cancel-in-progress: false
+
+env:
+  PLUGIN_CLI_VERSION: "0.1.10"
+  GOVULNCHECK_VERSION: "v1.1.4"
+  GITLEAKS_VERSION: "8.28.0"
+  # 发布闸门依据：矩阵必须与这份清单完全一致，缺一个平台就不发布
+  EXPECTED_TARGETS: "darwin-arm64,darwin-x64,linux-arm64,linux-x64,windows-x64"
+
+jobs:
+  prepare:
+    name: 校验版本与 tag
+    runs-on: ubuntu-24.04
+    # 只有这里和 package 需要写权限（推 tag / 建 Release）；其余 job 只读，
+    # 免得构建阶段的任何一步拿到能推送仓库的 token。
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 构建矩阵与期望平台一致
+        run: |
+          set -euo pipefail
+          expected="$(echo "$EXPECTED_TARGETS" | tr ',' '\n' | sed '/^$/d' | sort | paste -sd, -)"
+          # 只认 matrix 条目的形状 `- { runner: X, target: Y }`。
+          # 不用 `sed -n '/include:/,/^$/p'` 那样的区间：本步骤自己的脚本里也含 "include:"
+          # 字样，区间会从那一行开始匹配，抽出来的东西看似对、实则靠巧合。
+          matrix="$(grep -oE '^[[:space:]]*- \{ *runner: [^,]+, *target: [a-z0-9-]+ *\}' .github/workflows/release.yml \
+            | grep -oE 'target: [a-z0-9-]+' | awk '{print $2}' | sort | paste -sd, -)"
+          # `|| true`：零匹配时 grep -c 返回 1，在 set -e 下会直接终止脚本，
+          # 那样"矩阵格式整体变了"这种最需要诊断信息的场景反而只剩一声不响的退出。
+          entries="$(grep -cE '^[[:space:]]*- \{ *runner: [^,]+, *target: [a-z0-9-]+ *\}' .github/workflows/release.yml || true)"
+          echo "期望: $expected"
+          echo "矩阵: $matrix（$entries 条）"
+          if [ -z "$matrix" ]; then
+            echo "::error::没能从 release.yml 里解析出构建矩阵（matrix 条目格式变了？）"
+            exit 1
+          fi
+          # 条数也要对得上：否则以后在注释或文档里写一条同样形状的示例，
+          # 就会被算进"矩阵"，把缺平台的错误掩盖过去。
+          expected_count="$(echo "$EXPECTED_TARGETS" | tr ',' '\n' | sed '/^$/d' | wc -l)"
+          if [ "$entries" -ne "$expected_count" ]; then
+            echo "::error::解析到 $entries 条矩阵条目，期望 $expected_count 条"
+            exit 1
+          fi
+          [ "$expected" = "$matrix" ] || { echo "::error::EXPECTED_TARGETS 与构建矩阵不一致"; exit 1; }
+
+      - name: 决定版本与 tag
+        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          version="$(node -p "require('./manifest.json').version")"
+          echo "manifest 版本: $version"
+
+          tag_exists() {
+            git rev-parse -q --verify "refs/tags/$1" >/dev/null 2>&1 && return 0
+            git ls-remote --exit-code --tags origin "refs/tags/$1" >/dev/null 2>&1
+          }
+
+          case "$GITHUB_REF_TYPE" in
+            tag)
+              tag="$GITHUB_REF_NAME"
+              # tag 与 manifest 必须一致：不一致说明版本号没同步，宁可失败也不要发错版本
+              if [ "$tag" != "v$version" ]; then
+                {
+                  echo "### 未发版：tag 与 manifest.json 不一致"
+                  echo
+                  echo "- tag：\`$tag\`"
+                  echo "- manifest.json：\`$version\`"
+                  echo
+                  echo "先 \`./dev/release.sh --set ${tag#v} --version-only\` 并提交，再重打 tag。"
+                } >> "$GITHUB_STEP_SUMMARY"
+                echo "::error::tag $tag 与 manifest 版本 v$version 不一致"
+                exit 1
+              fi
+              ;;
+            *)
+              # 手动 dispatch：只能从 main 发版。
+              # 这个守卫必须无条件执行，不能只放在"改版本号"那一段里：否则在分支上
+              # dispatch（manifest 已改好）会把 tag 打在未合并的提交上，check-syntax
+              # 只比对两处版本号、照样通过，于是未合并代码被当成正式版本发出去。
+              if [ "$GITHUB_REF_NAME" != "main" ]; then
+                echo "::error::只能从 main 发版（当前 $GITHUB_REF_NAME）。请先合并，或在 tag 推送时发版。"
+                exit 1
+              fi
+
+              if [ -n "${REQUESTED:-}" ] && [ "$REQUESTED" != "$version" ]; then
+                echo "切换到指定版本: $REQUESTED"
+                bash dev/bump-release.sh . --set "$REQUESTED" --version-only
+                version="$(node -p "require('./manifest.json').version")"
+                git add manifest.json backend/main.go
+                git commit -m "chore(release): v$version [skip ci]"
+                git push origin "HEAD:${GITHUB_REF_NAME}"
+              fi
+              tag="v$version"
+              if tag_exists "$tag"; then
+                # 失败重跑（Re-run jobs）时 tag 已经在上一轮 push 过了。
+                # 若它正好指向当前提交，就当幂等复用；指向别处才拒绝，避免覆盖已发布版本。
+                # 必须用 ^{commit}：我们造的是 annotated tag（git tag -a），
+                # `git rev-parse <tag>` 返回的是 tag 对象的 SHA，拿它跟 HEAD 比永远不相等，
+                # 幂等复用就永远不会触发——失败的 dispatch 发版也就永远重跑不了。
+                # 本地已有该 tag 时不必再联网（失败重跑场景 tag 通常已在本地）。
+                if ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+                  git fetch -q origin "refs/tags/$tag:refs/tags/$tag" 2>/dev/null || true
+                fi
+                tag_sha="$(git rev-parse "$tag^{commit}" 2>/dev/null || true)"
+                head_sha="$(git rev-parse HEAD)"
+                if [ -n "$tag_sha" ] && [ "$tag_sha" = "$head_sha" ]; then
+                  echo "tag $tag 已存在且指向当前提交，复用（失败重跑）"
+                else
+                  echo "::error::tag $tag 已存在且指向其他提交（${tag_sha:-未知}）。要重发请升版本号（--minor/--patch），或先删掉该 tag 再重跑。"
+                  exit 1
+                fi
+              else
+                git tag -a "$tag" -m "MIKO.MD 笔记 v$version"
+                git push origin "refs/tags/$tag"
+              fi
+              ;;
+          esac
+
+          # 版本号必须与后端自报的一致，否则装上后握手报 IDENTITY_MISMATCH
+          node dev/ci/check-syntax.mjs
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "### 目标版本 \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+  checks:
+    name: 代码检查 + 编译检查
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    with:
+      # 显式传 tag：dispatch 触发时 github.sha 是打 tag 之前的分支头，
+      # 直接用默认值会检查到不含版本改动的旧提交。
+      ref: ${{ needs.prepare.outputs.tag }}
+
+  integration-tests:
+    name: 集成测试
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 构建测试用 Sidecar
+        run: |
+          set -euo pipefail
+          cd backend
+          go build -o ../bin/miko-md-notes .
+          ls -l ../bin/miko-md-notes
+
+      - name: 协议契约测试（smoke.py）
+        run: |
+          set -euo pipefail
+          python3 dev/smoke.py --binary bin/miko-md-notes
+
+      - name: 安装 UI 测试依赖
+        run: |
+          set -euo pipefail
+          npm ci --prefix dev
+
+      - name: UI 端到端（默认连接）
+        run: |
+          set -euo pipefail
+          node dev/ui-test.mjs
+
+      - name: UI 端到端（恢复上次笔记）
+        run: |
+          set -euo pipefail
+          node dev/ui-test-lastnote.mjs
+
+      - name: UI 端到端（无连接上下文）
+        run: |
+          set -euo pipefail
+          node dev/ui-test-noconn.mjs
+
+  security-scan:
+    name: 安全扫描
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0   # gitleaks 要扫完整历史
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: 安装 govulncheck
+        run: |
+          set -euo pipefail
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Go 依赖与标准库漏洞（只拦"实际会被调用"的漏洞）
+        run: |
+          set -euo pipefail
+          cd backend
+          govulncheck ./... || {
+            echo "::error::govulncheck 发现可被实际调用的漏洞；升级 Go 版本或相关依赖后再发版"
+            exit 1
+          }
+
+      - name: 安装 gitleaks
+        run: |
+          set -euo pipefail
+          # 按 runner 架构选资产名，别写死 x64：换 runner 型号就 404
+          case "${{ runner.arch }}" in
+            X64)   arch="x64" ;;
+            ARM64) arch="arm64" ;;
+            *)     echo "::error::未知 runner 架构 ${{ runner.arch }}"; exit 1 ;;
+          esac
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"
+          curl -sSfL "$url" | tar -xz -C /tmp gitleaks
+          sudo install -m 0755 /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: 密钥泄露扫描（全历史）
+        run: |
+          set -euo pipefail
+          gitleaks detect --source . --redact --no-banner --exit-code 1 --verbose
+
+      - name: 开发依赖漏洞（测试工具链不进包，只拦 critical）
+        run: |
+          set -euo pipefail
+          npm ci --prefix dev
+          # dev/ 里的 jsdom 只用于测试，不进插件包：它的传递依赖出个 high 公告
+          # 不该阻断发版。只跑一次并输出 JSON，避免"审计跑两遍 + 两次打 registry"，
+          # 也避免把 registry 故障误判成"存在漏洞"。
+          if ! npm audit --prefix dev --json > /tmp/audit.json 2>/tmp/audit.err; then
+            if [ -s /tmp/audit.json ] && node -e 'const a=require("/tmp/audit.json");process.exit(a.metadata?0:1)' 2>/dev/null; then
+              crit="$(node -e 'const a=require("/tmp/audit.json");console.log(a.metadata.vulnerabilities.critical||0)')"
+              high="$(node -e 'const a=require("/tmp/audit.json");console.log(a.metadata.vulnerabilities.high||0)')"
+              echo "dev 依赖漏洞：critical=$crit high=$high"
+              if [ "$crit" -gt 0 ]; then
+                echo "::error::dev 依赖存在 $crit 个 critical 级漏洞"
+                exit 1
+              fi
+              [ "$high" -gt 0 ] && echo "::warning::dev 依赖有 $high 个 high 级漏洞（不阻断发版，建议升级）"
+            else
+              # 拿不到 JSON 说明是 registry/网络问题，不是漏洞——报清楚，别误导排查方向
+              echo "::error::npm audit 执行失败（可能是 registry 网络问题，不代表有漏洞）"
+              cat /tmp/audit.err
+              exit 1
+            fi
+          fi
+          echo "dev 依赖审计通过（无 critical）"
+
+  build:
+    name: 构建 ${{ matrix.target }}
+    needs: [prepare, integration-tests, security-scan, checks]
+    strategy:
+      fail-fast: false
+      # 与 DBX 官方 reusable workflow 相同的 runner/target 组合。
+      # 原生 Sidecar 的 target 必须等于构建主机平台，所以一个平台一台 runner。
+      matrix:
+        include:
+          - { runner: ubuntu-24.04,     target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: windows-2022,     target: windows-x64 }
+          - { runner: macos-15-intel,   target: darwin-x64 }
+          - { runner: macos-15,         target: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: 安装 dbx-plugin CLI
+        run: npm install --global "@dbx-app/plugin-cli@${{ env.PLUGIN_CLI_VERSION }}"
+
+      - name: 打包正式制品
+        shell: bash
+        run: |
+          set -euo pipefail
+          dbx-plugin --version
+          dbx-plugin package . --target "${{ matrix.target }}"
+          ls -l dist
+
+      - name: 制品自检（unzip 可用的平台上就地查）
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          pkgs=(dist/*.dbxp)
+          [ "${#pkgs[@]}" -eq 1 ] || { echo "::error::dist 里应当正好一个 .dbxp，实际 ${#pkgs[@]} 个"; exit 1; }
+          node dev/ci/check-package-contents.mjs "${pkgs[0]}" \
+            --expect-version "$VERSION" --expect-target "${{ matrix.target }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dbx-plugin-${{ matrix.target }}
+          path: |
+            dist/*.dbxp
+            dist/*.artifact.json
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: 生成变更记录与发布包
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # 建 Release、上传资产
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+          fetch-depth: 0   # 变更记录要读取 tag 之间的全部提交
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: dbx-plugin-*
+          merge-multiple: true
+
+      - name: 汇总候选包
+        run: |
+          set -euo pipefail
+          ls -l release-assets
+          node dev/ci/make-release-candidates.mjs release-assets
+
+      - name: 平台齐全校验（缺一个就不发布）
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          expected="$(echo "$EXPECTED_TARGETS" | tr ',' '\n' | sed '/^$/d' | sort)"
+          actual="$(node -e 'const {artifacts}=require("./release-assets/release-candidates.json");console.log(artifacts.map(a=>a.target).sort().join("\n"))')"
+          echo "期望平台:"; echo "$expected"
+          echo "实际产物:"; echo "$actual"
+          if [ "$expected" != "$actual" ]; then
+            missing="$(comm -23 <(echo "$expected") <(echo "$actual") | paste -sd' ' -)"
+            extra="$(comm -13 <(echo "$expected") <(echo "$actual") | paste -sd' ' -)"
+            {
+              echo "### 未发布：候选包不完整"
+              echo
+              echo "- 缺少平台：\`${missing:-无}\`"
+              echo "- 多出平台：\`${extra:-无}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::候选包不完整，缺少平台: ${missing:-无}"
+            exit 1
+          fi
+
+      - name: 逐个审计正式制品
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          pkgs=(release-assets/*.dbxp)
+          [ "${#pkgs[@]}" -gt 0 ] || { echo "::error::没有制品可审计"; exit 1; }
+          for pkg in "${pkgs[@]}"; do
+            meta="${pkg%.dbxp}.artifact.json"
+            [ -f "$meta" ] || { echo "::error::缺少 $meta"; exit 1; }
+            target="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).target)' "$meta")"
+            echo "==> 审计 $(basename "$pkg")（target=$target）"
+            # 正式制品必须来自干净工作树，所以这里不放行 --allow-dirty
+            node dev/ci/check-package-contents.mjs "$pkg" --expect-version "$VERSION" --expect-target "$target"
+          done
+
+      - name: 生成版本变更记录
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node dev/ci/changelog.mjs --to "$TAG" --version "$VERSION" --out release-assets/CHANGELOG.md
+          cat release-assets/CHANGELOG.md
+
+      - name: 生成 Release Notes
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          node dev/ci/release-notes.mjs \
+            --candidates release-assets/release-candidates.json \
+            --changelog release-assets/CHANGELOG.md \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --out release-assets/release-notes.md
+          cat release-assets/release-notes.md
+
+      - name: 打包发布包 + SHA256SUMS
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # 用 tag 的提交时间当 SOURCE_DATE_EPOCH：同一 tag 重跑得到字节一致的发布包，
+          # `sha256sum -c` 的 sidecar 才能当供应链证据用（而不是"当次构建的快照"）。
+          # 赋值与 export 分开写：SC2155，`export X="$(cmd)"` 会掩盖 cmd 的失败状态。
+          commit_epoch="$(git log -1 --format=%ct "$TAG")"
+          export SOURCE_DATE_EPOCH="$commit_epoch"
+          echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
+          node dev/ci/make-release-package.mjs release-assets --version "$VERSION" --out dist
+          ls -l dist release-assets
+
+      - name: 创建 Release 并上传资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          # GitHub 的 releases API 偶发 500/502/504；一次失败不该毁掉整次发布。
+          # 每个调用都重试，资产逐个上传，缩小单次失败的影响面。
+          retry() {
+            local attempt=0 max=6
+            until "$@"; do
+              attempt=$((attempt + 1))
+              if [ "$attempt" -ge "$max" ]; then
+                echo "::error::重试 $max 次仍失败: $*"
+                return 1
+              fi
+              echo "::warning::调用失败，$((attempt * 10))s 后重试（$attempt/$max）: $*"
+              sleep $((attempt * 10))
+            done
+          }
+
+          assets=(release-assets/*.dbxp release-assets/*.artifact.json \
+                  release-assets/release-candidates.json release-assets/SHA256SUMS \
+                  release-assets/CHANGELOG.md release-assets/release-notes.md \
+                  dist/*.zip dist/*.zip.sha256)
+          echo "待上传 ${#assets[@]} 个文件"
+
+          # 先建成 draft，资产齐了再发布，避免商店同步抓到半个 Release。
+          # 已存在的 Release 要区分 draft / 已发布：
+          #   已发布时绝不用 --clobber 重传。重复流水线（dispatch 自己 push 的 tag
+          #   会再触发一次）如果对已发布资产逐个重传，中途失败就留下新旧混合的资产集，
+          #   而商店那边看到的是一个"已发布"的版本——这种状态没法修复，只能删了重发。
+          #   所以已发布时只补缺失的资产，已存在的一律跳过。
+          # `gh release view` 对"不存在"和"API 5xx"都只给非零退出码，不区分就会把
+          # transient 5xx 当成"不存在"→ 去 create → 422 already_exists → 重试 150s → 整步红。
+          # 这里用 REST 探测并按错误文本区分：404/Not Found 才是真不存在，其余一律重试。
+          release_exists=0
+          probe_attempt=0
+          while :; do
+            probe_attempt=$((probe_attempt + 1))
+            if probe_out="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" 2>&1)"; then
+              release_exists=1
+              break
+            fi
+            if echo "$probe_out" | grep -qiE 'HTTP 404|Not Found'; then
+              release_exists=0
+              break
+            fi
+            if [ "$probe_attempt" -ge 5 ]; then
+              echo "::error::查询 Release 状态失败（非 404，疑似 API 故障）: $(echo "$probe_out" | head -2)"
+              exit 1
+            fi
+            echo "::warning::查询 Release 失败，$((probe_attempt * 10))s 后重试（$probe_attempt/5）"
+            sleep $((probe_attempt * 10))
+          done
+
+          if [ "$release_exists" -eq 1 ]; then
+            release_state="$(retry gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft')"
+            echo "Release 已存在（isDraft=$release_state），复用: $TAG"
+          else
+            retry gh release create "$TAG" \
+              --draft \
+              --title "MIKO.MD 笔记 $VERSION" \
+              --notes-file release-assets/release-notes.md \
+              --repo "$GITHUB_REPOSITORY"
+            release_state="true"
+          fi
+          published=0
+          if [ "$release_state" = "false" ]; then
+            published=1
+          fi
+
+          # 同名资产已存在且 DELETE(clobber) 被 5xx 打断时，上传会以 422 失败；
+          # 这里按名字删一次再传，避免整步卡死。
+          drop_asset() {
+            local name="$1" id
+            id="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.name == \"$name\") | .id" 2>/dev/null | head -1)"
+            [ -n "$id" ] || return 0
+            echo "  删除同名资产 $name (id=$id)"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id" >/dev/null 2>&1 || true
+          }
+
+          asset_exists() {
+            local name="$1" hit
+            hit="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.name == \"$name\") | .name" 2>/dev/null | head -1)"
+            [ -n "$hit" ]
+          }
+
+          upload_one() {
+            local file="$1" name
+            name="$(basename "$file")"
+            if [ "$published" -eq 1 ] && asset_exists "$name"; then
+              echo "  跳过已发布资产 $name（不覆盖已发布版本）"
+              return 0
+            fi
+            echo "上传 $name"
+            if gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY" >/dev/null; then
+              return 0
+            fi
+            drop_asset "$name"
+            gh release upload "$TAG" "$file" --clobber --repo "$GITHUB_REPOSITORY" >/dev/null
+          }
+
+          for file in "${assets[@]}"; do
+            retry upload_one "$file"
+          done
+
+          # 已发布的就不要再 edit：重复流水线（dispatch + 它自己 push 的 tag）会各跑一次，
+          # 第二次把已发布 Release 的 notes/title 再改一遍属于无意义写操作；资产也已按
+          # 上面的规则跳过，所以这里只在还是 draft 时才正式发布。
+          if [ "$published" -eq 1 ]; then
+            echo "Release $TAG 已发布，跳过发布动作"
+          else
+            retry gh release edit "$TAG" \
+              --notes-file release-assets/release-notes.md \
+              --title "MIKO.MD 笔记 $VERSION" \
+              --draft=false \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+
+      - name: 发布后自检
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,assets \
+            --jq '"tag: \(.tagName)  draft: \(.isDraft)",
+                  (.assets | sort_by(.name)[] | "  \(.name)  \(.size) B  \(.state)")'
+
+          count() { gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq "[.assets[].name | select(endswith(\"$1\"))] | length"; }
+          packages="$(count .dbxp)"
+          metadata="$(count .artifact.json)"
+          candidates="$(count release-candidates.json)"
+          sums="$(count SHA256SUMS)"
+          changelog="$(count CHANGELOG.md)"
+          bundles="$(count -release.zip)"
+          bundles_sum="$(count .zip.sha256)"
+          echo "候选包 $packages / 元数据 $metadata / 汇总 $candidates / 校验和 $sums / 变更记录 $changelog / 发布包 $bundles（sidecar $bundles_sum）"
+          [ "$packages" -ge 1 ] || { echo "::error::Release 里没有 .dbxp"; exit 1; }
+          [ "$metadata" -eq "$packages" ] || { echo "::error::.artifact.json 数量与 .dbxp 不一致"; exit 1; }
+          [ "$candidates" -eq 1 ] || { echo "::error::缺少 release-candidates.json"; exit 1; }
+          [ "$sums" -eq 1 ] || { echo "::error::缺少 SHA256SUMS"; exit 1; }
+          [ "$changelog" -eq 1 ] || { echo "::error::缺少 CHANGELOG.md"; exit 1; }
+          [ "$bundles" -eq 1 ] || { echo "::error::缺少发布包"; exit 1; }
+          [ "$bundles_sum" -eq 1 ] || { echo "::error::缺少发布包的 .sha256 校验文件"; exit 1; }
+          {
+            echo "### 已发布 \`$TAG\`"
+            echo
+            echo "- 版本：$VERSION"
+            echo "- 候选包：$packages"
+            echo "- 元数据：$metadata"
+            echo "- 变更记录 / 校验和 / 发布包：已附带"
+          } >> "$GITHUB_STEP_SUMMARY"

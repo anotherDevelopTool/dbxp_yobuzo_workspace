@@ -1,0 +1,176 @@
+# 代码检查 + 编译检查。push main 与 PR 上跑；release.yml 通过 workflow_call 复用同一套闸门，
+# 避免"发版前的检查和日常检查不是同一份"这种漂移。
+#
+# 这里只放"便宜且确定会抓错"的检查；集成测试（smoke.py / ui-test）放在 release.yml，
+# 因为它们要起 sidecar、装 jsdom，比静态检查重一个量级。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: "要检查的 git ref（默认＝本次触发的提交）。发版时传 tag，避免检查的是打 tag 之前的提交。"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 交叉编译和本地构建都带 -trimpath：产物的可执行文件里不留绝对路径
+  GOFLAGS: -trimpath
+  ACTIONLINT_VERSION: v1.7.7
+  # 不带 v：下面的模板自己加 v（与 GITLEAKS_VERSION 同一约定），否则会拼出 vv0.10.0
+  SHELLCHECK_VERSION: "0.10.0"
+
+jobs:
+  code-checks:
+    name: 代码检查
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: gofmt（格式必须已定型，不留待提交）
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l backend)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件未 gofmt："
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt OK"
+
+      - name: go vet
+        run: |
+          set -euo pipefail
+          cd backend && go vet ./...
+
+      - name: JS / JSON 语法与清单一致性
+        run: node dev/ci/check-syntax.mjs
+
+      - name: 商店元数据校验
+        run: node dev/ci/check-store-metadata.mjs
+
+      - name: shellcheck（dev 脚本）
+        run: |
+          set -euo pipefail
+          # 固定版本下载，不用 apt 的 shellcheck：发行版版本（24.04 自带的是旧版）
+          # 与本地/其他 CI 的规则集不一致，会造成"本地过、CI 红"这种最难定位的分歧。
+          url="https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          curl -sSfL "$url" | tar -xJ -C /tmp
+          sudo install -m 0755 "/tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version | head -3
+          # 只查我们自己写的脚本； -x 允许 source 跟随
+          shellcheck -x dev/*.sh
+
+      - name: 安装 actionlint
+        run: |
+          set -euo pipefail
+          go install "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: actionlint（workflow 自身也纳入检查）
+        run: |
+          set -euo pipefail
+          # 配置缺失时 actionlint 会报 "label is unknown"（macos-15-intel 不在它内置的
+          # 标签表里），那条信息会把人引向错误方向。先明确检查配置在不在。
+          if [ ! -f .github/actionlint.yaml ]; then
+            echo "::error::缺少 .github/actionlint.yaml（macos-15-intel 标签需要它豁免），请确认该文件已提交"
+            exit 1
+          fi
+          actionlint -color -verbose
+
+  compile-checks:
+    name: 编译检查
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: 宿主平台构建
+        run: |
+          set -euo pipefail
+          cd backend
+          go build -o ../bin/miko-md-notes .
+          ls -l ../bin/miko-md-notes
+          file ../bin/miko-md-notes
+
+      - name: 五个发布平台交叉编译
+        run: |
+          set -euo pipefail
+          # 与 release.yml 的构建矩阵一致：少一个平台发版时就会缺包
+          targets="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64"
+          mkdir -p /tmp/cross
+          for target in $targets; do
+            os="${target%%/*}"
+            arch="${target##*/}"
+            out="/tmp/cross/miko-md-notes-${os}-${arch}"
+            [ "$os" = "windows" ] && out="${out}.exe"
+            echo "==> $os/$arch"
+            ( cd backend && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -o "$out" . )
+            size="$(stat -c %s "$out")"
+            # 4 MB 上下是当前 Sidecar 的量级；明显偏小说明编出来的是空壳
+            if [ "$size" -lt 1000000 ]; then
+              echo "::error::$os/$arch 产物只有 ${size} 字节，疑似构建失败"
+              exit 1
+            fi
+            file "$out"
+          done
+          echo "全部平台编译通过"
+
+  compile-checks-windows:
+    name: 编译检查（Windows 原生）
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          fetch-depth: 1
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: 原生构建（跨平台编译覆盖不到 Windows 的 syscall 差异）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location backend
+          try {
+            go build -o ../bin/miko-md-notes.exe .
+            if ($LASTEXITCODE -ne 0) { throw "go build 失败" }
+          } finally {
+            Pop-Location
+          }
+          $bin = Get-Item bin/miko-md-notes.exe
+          "构建产物: $($bin.Name)  $($bin.Length) 字节"
+          if ($bin.Length -lt 1000000) { throw "产物过小，疑似构建失败" }

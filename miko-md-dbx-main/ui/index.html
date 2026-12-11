@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh" data-dbx-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIKO.MD 笔记</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="boot" class="boot"><div class="spinner"></div></div>
+
+<div id="shell" class="shell" hidden>
+  <header class="topbar">
+    <div class="brand">
+      <span id="vault-name" class="brand-name">MIKO.MD</span>
+      <span id="vault-stats" class="brand-stats"></span>
+    </div>
+    <div class="search-wrap">
+      <input id="search" class="search" type="search" autocomplete="off" spellcheck="false" data-i18n-ph="searchPlaceholder">
+      <span class="search-keys" aria-hidden="true">
+        <kbd class="search-key">Ctrl</kbd>
+        <kbd class="search-key">K</kbd>
+      </span>
+    </div>
+    <div class="tools">
+      <div class="view-switch" role="group" aria-label="view">
+        <input type="radio" id="view-mode-edit" name="view-mode" value="edit" checked>
+        <label for="view-mode-edit" data-i18n="viewEdit"></label>
+
+        <input type="radio" id="view-mode-split" name="view-mode" value="split">
+        <label for="view-mode-split" data-i18n="viewSplit"></label>
+
+        <input type="radio" id="view-mode-preview" name="view-mode" value="preview">
+        <label for="view-mode-preview" data-i18n="viewPreview"></label>
+
+        <div class="liquid-slider" aria-hidden="true"></div>
+      </div>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden>
+    <span id="banner-text" class="banner-text"></span>
+    <div class="banner-actions">
+      <button id="banner-primary" class="btn btn-small" type="button"></button>
+      <button id="banner-secondary" class="btn btn-small" type="button"></button>
+    </div>
+  </div>
+
+  <main class="workspace">
+    <aside class="pane pane-tree">
+      <div class="tree-tools" role="toolbar">
+        <button id="btn-new-note" class="tree-act is-primary" type="button" data-i18n-title="newNote"></button>
+        <button id="btn-new-folder" class="tree-act" type="button" data-i18n-title="newFolder"></button>
+        <button id="btn-outline" class="tree-act" type="button" data-i18n-title="outline" aria-pressed="false"></button>
+        <span class="grow"></span>
+        <button id="btn-refresh" class="tree-act" type="button" data-i18n-title="refresh"></button>
+        <button id="btn-more" class="tree-act" type="button" data-i18n-title="more" aria-haspopup="menu" aria-expanded="false"></button>
+      </div>
+      <header class="pane-head">
+        <span class="pane-title" data-i18n="treeTitle"></span>
+        <span id="tree-count" class="pane-meta"></span>
+      </header>
+      <div id="tree" class="tree scroll"></div>
+    </aside>
+
+    <button id="pane-resize" class="pane-resize" type="button" aria-hidden="true" tabindex="-1" data-i18n-title="resizePane"></button>
+    <button id="pane-toggle" class="pane-toggle" type="button" data-i18n-title="collapsePane" aria-expanded="true" aria-controls="tree"></button>
+
+    <section class="pane pane-main">
+      <div class="doc-head">
+        <div id="doc-tabs" class="doc-tabs" role="tablist" aria-label="notes"></div>
+        <span id="doc-title" class="doc-title sr-only" aria-live="polite"></span>
+      </div>
+
+      <div id="md-toolbar" class="md-toolbar">
+        <button class="tb" type="button" data-md="h1" data-i18n-title="tbH1"></button>
+        <button class="tb" type="button" data-md="h2" data-i18n-title="tbH2"></button>
+        <button class="tb" type="button" data-md="p" data-i18n-title="tbPara"></button>
+        <span class="tb-sep"></span>
+        <button class="tb" type="button" data-md="bold" data-i18n-title="tbBold"></button>
+        <button class="tb" type="button" data-md="italic" data-i18n-title="tbItalic"></button>
+        <button class="tb" type="button" data-md="code" data-i18n-title="tbCode"></button>
+        <button class="tb" type="button" data-md="codeblock" data-i18n-title="tbCodeBlock"></button>
+        <button class="tb" type="button" data-md="link" data-i18n-title="tbLink"></button>
+        <span class="tb-sep"></span>
+        <button class="tb" type="button" data-md="ul" data-i18n-title="tbUl"></button>
+        <button class="tb" type="button" data-md="task" data-i18n-title="tbTask"></button>
+        <button class="tb" type="button" data-md="quote" data-i18n-title="tbQuote"></button>
+        <button class="tb" type="button" data-md="hr" data-i18n-title="tbHr"></button>
+        <button class="tb" type="button" data-md="image" data-i18n-title="tbImage"></button>
+        <span class="tb-sep"></span>
+        <button id="btn-export" class="tb tb-export" type="button" data-i18n-title="exportNote"></button>
+      </div>
+
+      <div id="editor-body" class="editor-body" data-view="split">
+        <div class="editor-col">
+          <textarea id="editor" class="editor" spellcheck="false" wrap="soft" disabled></textarea>
+          <div id="wysiwyg" class="wysiwyg preview scroll" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true"></div>
+          <div id="placeholder" class="placeholder" hidden>
+            <h2 id="ph-title" class="ph-title"></h2>
+            <p id="ph-body" class="ph-body"></p>
+            <div class="ph-actions">
+              <button id="ph-create" class="btn btn-primary" type="button" data-i18n="generateFirst"></button>
+              <button id="ph-import" class="btn" type="button" data-i18n="importMd"></button>
+            </div>
+          </div>
+        </div>
+        <div id="preview-col" class="preview-col scroll">
+          <article id="preview" class="preview"></article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-path" class="st-path"></span>
+    <span id="status-msg" class="st-msg"></span>
+    <span class="st-spacer"></span>
+    <span id="status-words" class="st-words"></span>
+    <label class="st-auto" id="st-auto-label">
+      <input id="auto-save" type="checkbox" checked>
+      <span data-i18n="autoSave"></span>
+    </label>
+    <span id="status-save" class="st-save"></span>
+  </footer>
+</div>
+
+<div id="nocontext" class="noc" hidden>
+  <div class="noc-card">
+    <h2 id="noc-title" class="noc-title"></h2>
+    <p id="noc-body" class="noc-body"></p>
+    <pre id="noc-hint" class="noc-hint"></pre>
+    <div class="noc-actions">
+      <button id="noc-copy" class="btn btn-primary" type="button" data-i18n="copy"></button>
+    </div>
+  </div>
+</div>
+
+<div id="drop-overlay" class="drop-overlay" hidden>
+  <div class="drop-card"><span data-i18n="dropHint"></span></div>
+</div>
+
+<div id="toasts" class="toasts"></div>
+<div id="search-modal" class="search-modal" hidden>
+  <div class="search-modal-backdrop"></div>
+  <div class="search-modal-card" role="dialog" aria-modal="true">
+    <input id="search-modal-input" class="search-modal-input" type="search" autocomplete="off" spellcheck="false" data-i18n-ph="searchPlaceholder">
+    <div id="search-modal-results" class="search-modal-results scroll"></div>
+    <div class="search-modal-foot">
+      <span data-i18n="searchHint"></span>
+    </div>
+  </div>
+</div>
+
+<div id="modal-root" class="modal-root" hidden></div>
+<div id="menu-root" class="menu-root" hidden></div>
+
+<input id="file-input" type="file" multiple hidden>
+<input id="zip-input" type="file" accept=".zip,application/zip" hidden>
+
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

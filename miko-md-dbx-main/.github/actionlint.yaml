@@ -1,0 +1,6 @@
+# actionlint 的 runner-label 检查用的是内置标签清单，v1.7.7 里还没有 macos-15-intel
+# （GitHub 托管 runner 里确实存在，darwin-x64 就用它；macos-13 已在退役）。
+# 把已知会误报的标签登记进来，既消掉噪音，又保留对真实拼写错误的检查能力。
+self-hosted-runner:
+  labels:
+    - macos-15-intel

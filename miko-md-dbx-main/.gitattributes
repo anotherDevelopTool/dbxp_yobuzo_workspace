@@ -1,0 +1,15 @@
+# 行尾统一为 LF。
+#
+# 为什么需要这个文件：仓库在 Windows 上开发、在 Linux 上构建与发版。core.autocrlf
+# 只影响本地检出，一旦有人用不转换的编辑器提交，CRLF 就会进仓库——那时 Linux 上的
+# `#!/usr/bin/env bash` 会带 \r 而无法执行，shellcheck 也会整片报 SC1017。
+# 这里显式钉死，不看本地 git 配置。
+* text=auto eol=lf
+
+# 二进制资产不能被当文本处理
+*.dbxp binary
+*.exe  binary
+*.png  binary
+*.jpg  binary
+*.ico  binary
+*.zip  binary
