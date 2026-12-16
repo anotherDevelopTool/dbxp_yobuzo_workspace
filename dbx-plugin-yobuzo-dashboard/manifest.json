@@ -132,6 +132,43 @@
       ]
     },
     {
+      "type": "connection-provider",
+      "id": "io.dbx.yobuzo-dashboard.conn-firebase",
+      "label": "Firebase Messaging (FCM)",
+      "icon": "assets/plugin.svg",
+      "database_type": "yobuzo-firebase",
+      "description": "Manage Firebase Service Account credentials for multiple environments, acquire OAuth2 tokens, and send FCM v1 test messages.",
+      "workbench": "io.dbx.yobuzo-dashboard.firebase",
+      "capabilities": ["test", "connect", "disconnect"],
+      "fields": [
+        {
+          "key": "display_name",
+          "label": "Connection Name",
+          "type": "text",
+          "default": "Firebase 环境",
+          "binding": "name",
+          "required": true
+        },
+        {
+          "key": "firebase_credentials",
+          "label": "Firebase Credential JSON Files (separate multiple with ; or newline, optional env=path)",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "required": true,
+          "placeholder": "staging=C:\\keys\\yobuzo-staging-adminsdk.json; prod=C:\\keys\\yobuzo-prod-adminsdk.json"
+        },
+        {
+          "key": "config_path",
+          "label": "External YAML Path (Optional)",
+          "type": "text",
+          "default": "",
+          "binding": "config",
+          "placeholder": "C:\\path\\to\\dashboard.yaml"
+        }
+      ]
+    },
+    {
       "type": "workbench",
       "id": "io.dbx.yobuzo-dashboard.aws",
       "label": "AWS Env (SSO & SSM)",
@@ -143,6 +180,13 @@
       "id": "io.dbx.yobuzo-dashboard.sf",
       "label": "Salesforce Orgs",
       "description": "Manage Salesforce CLI (sf) orgs.",
+      "icon": "assets/plugin.svg"
+    },
+    {
+      "type": "workbench",
+      "id": "io.dbx.yobuzo-dashboard.firebase",
+      "label": "Firebase Messaging",
+      "description": "Acquire Firebase OAuth2 access tokens and send FCM v1 messages.",
       "icon": "assets/plugin.svg"
     },
     {
@@ -163,6 +207,17 @@
       "action": {
         "type": "open-workbench",
         "workbench": "io.dbx.yobuzo-dashboard.sf",
+        "presentation": "tab",
+        "reuse": "singleton"
+      }
+    },
+    {
+      "type": "command",
+      "id": "io.dbx.yobuzo-dashboard.open-firebase",
+      "label": "Open Firebase Messaging",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "io.dbx.yobuzo-dashboard.firebase",
         "presentation": "tab",
         "reuse": "singleton"
       }
@@ -190,6 +245,17 @@
       }
     },
     {
+      "type": "context-menu",
+      "id": "io.dbx.yobuzo-dashboard.ctx-firebase",
+      "label": "Open Firebase Messaging",
+      "icon": "assets/plugin.svg",
+      "menu": "connection",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "io.dbx.yobuzo-dashboard.firebase"
+      }
+    },
+    {
       "type": "menus",
       "id": "io.dbx.yobuzo-dashboard.menus",
       "items": [
@@ -206,6 +272,12 @@
           "order": 46
         },
         {
+          "location": "commandPalette",
+          "command": "io.dbx.yobuzo-dashboard.open-firebase",
+          "group": "navigation",
+          "order": 47
+        },
+        {
           "location": "appToolbar",
           "command": "io.dbx.yobuzo-dashboard.open-aws",
           "group": "navigation",
@@ -220,6 +292,13 @@
           "default_visible": true
         },
         {
+          "location": "appToolbar",
+          "command": "io.dbx.yobuzo-dashboard.open-firebase",
+          "group": "navigation",
+          "order": 47,
+          "default_visible": true
+        },
+        {
           "location": "appSidebar",
           "command": "io.dbx.yobuzo-dashboard.open-aws",
           "group": "navigation",
@@ -230,6 +309,12 @@
           "command": "io.dbx.yobuzo-dashboard.open-sf",
           "group": "navigation",
           "order": 46
+        },
+        {
+          "location": "appSidebar",
+          "command": "io.dbx.yobuzo-dashboard.open-firebase",
+          "group": "navigation",
+          "order": 47
         }
       ]
     }
@@ -281,6 +366,28 @@
         },
         "io.dbx.yobuzo-dashboard.ctx-sf": {
           "label": "打开 Salesforce 组织"
+        },
+        "io.dbx.yobuzo-dashboard.conn-firebase": {
+          "label": "Firebase 推送环境",
+          "description": "通过 Connection 指定一个或多个 Firebase 证书 JSON 文件，区分多环境获取 Token 并测试 FCM v1 推送。",
+          "fields": {
+            "display_name": { "label": "连接名称" },
+            "firebase_credentials": {
+              "label": "Firebase 证书文件路径（多个用 ; 或换行分隔，支持 环境名=路径）",
+              "placeholder": "staging=C:\\keys\\yobuzo-staging.json; prod=C:\\keys\\yobuzo-prod.json"
+            },
+            "config_path": { "label": "外部 YAML 配置路径（可选）" }
+          }
+        },
+        "io.dbx.yobuzo-dashboard.firebase": {
+          "label": "Firebase 推送管理",
+          "description": "获取 Firebase OAuth2 Access Token 并调用 FCM v1 messages:send 接口。"
+        },
+        "io.dbx.yobuzo-dashboard.open-firebase": {
+          "label": "打开 Firebase 推送管理"
+        },
+        "io.dbx.yobuzo-dashboard.ctx-firebase": {
+          "label": "打开 Firebase 推送管理"
         }
       }
     }

@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 use crate::aws::{self, AwsLoginManager};
 use crate::config::{self, SsmTunnelPreset};
+use crate::firebase;
 use crate::salesforce;
 use crate::scope::{ConnectionScope, ScopeStore};
 use crate::ssm::{TunnelManager, TunnelParams};
@@ -56,6 +57,24 @@ impl PluginHandler for DashboardPlugin {
                         config::set_custom_config_path(&sc.config_path)?;
                     } else {
                         config::load_config()?;
+                    }
+                    if sc.connection_type == "yobuzo-firebase"
+                        || !sc.firebase_credentials.is_empty()
+                    {
+                        match firebase::validate_credentials(&sc.firebase_credentials) {
+                            Ok(msg) => {
+                                return Ok(json!({
+                                    "success": true,
+                                    "message": msg,
+                                }));
+                            }
+                            Err(err) => {
+                                return Ok(json!({
+                                    "success": false,
+                                    "message": err,
+                                }));
+                            }
+                        }
                     }
                     if !sc.aws_account_id.is_empty() {
                         let loaded = config::load_config()?;
@@ -295,6 +314,41 @@ impl PluginHandler for DashboardPlugin {
                 let loaded = config::load_config()?;
                 let target = require_str(&params, "target")?;
                 salesforce::logout_org(&loaded.config.settings.sf_cli_path, target)
+            }
+            "dashboard/firebase/envs" => {
+                let raw = params
+                    .get("credentials")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        self.scope_from_params(&params)
+                            .map(|s| s.firebase_credentials)
+                    })
+                    .unwrap_or_default();
+                let envs = firebase::list_envs(&raw);
+                Ok(json!({ "envs": envs }))
+            }
+            "dashboard/firebase/token" => {
+                let cred_path = require_str(&params, "credentialPath")?;
+                let env_name = params.get("envName").and_then(Value::as_str);
+                Ok(firebase::fetch_access_token(cred_path, env_name))
+            }
+            "dashboard/firebase/send" => {
+                let cred_path = params
+                    .get("credentialPath")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let env_name = params.get("envName").and_then(Value::as_str);
+                let token = params.get("accessToken").and_then(Value::as_str);
+                let url = params.get("url").and_then(Value::as_str);
+                let payload = params
+                    .get("payload")
+                    .cloned()
+                    .ok_or_else(|| PluginError::new(-32602, "Missing required parameter: payload"))?;
+                Ok(firebase::send_fcm_message(
+                    cred_path, env_name, token, url, payload,
+                ))
             }
             _ => Err(PluginError::method_not_found(method)),
         }

@@ -1,5 +1,6 @@
 mod aws;
 mod config;
+mod firebase;
 mod plugin;
 mod process_util;
 mod salesforce;

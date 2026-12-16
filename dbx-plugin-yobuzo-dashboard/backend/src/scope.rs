@@ -29,6 +29,8 @@ pub struct ConnectionScope {
     #[serde(default)]
     pub hide_expired: bool,
     #[serde(default)]
+    pub firebase_credentials: String,
+    #[serde(default)]
     pub config_path: String,
 }
 
@@ -87,6 +89,7 @@ impl ConnectionScope {
             include_scratch: get_bool("include_scratch", true),
             include_devhub: get_bool("include_devhub", true),
             hide_expired: get_bool("hide_expired", false),
+            firebase_credentials: get_str("firebase_credentials"),
             config_path: get_str("config_path"),
         })
     }

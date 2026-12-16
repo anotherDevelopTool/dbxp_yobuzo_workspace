@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import AwsSsoSection from "./components/AwsSsoSection.svelte";
   import ConfigModal from "./components/ConfigModal.svelte";
+  import FirebaseSection from "./components/FirebaseSection.svelte";
   import SfOrgsSection from "./components/SfOrgsSection.svelte";
   import SsmTunnelSection from "./components/SsmTunnelSection.svelte";
 
@@ -28,6 +29,9 @@
   let sfOrgs = $state([]);
   let sfLoading = $state(false);
   let sfBusyTarget = $state("");
+
+  let firebaseEnvs = $state([]);
+  let firebaseLoading = $state(false);
 
   let configModalOpen = $state(false);
   let configSaving = $state(false);
@@ -84,7 +88,12 @@
 
   function updateHostTitle() {
     if (typeof window.dbxPlugin?.setTitle !== "function") return;
-    if (activePage === "sf") {
+    if (activePage === "firebase") {
+      const base = connectionScope?.name || "Firebase 推送";
+      if (firebaseEnvs.length > 0) {
+        window.dbxPlugin.setTitle(`${base} (${firebaseEnvs.length})`).catch(() => {});
+      }
+    } else if (activePage === "sf") {
       const base = connectionScope?.name || "Salesforce 组织";
       const okCount = sfOrgs.filter(
         (o) => (o.connectedStatus || "").toLowerCase() === "connected"
@@ -145,10 +154,64 @@
     }
   }
 
+  async function loadFirebaseEnvs() {
+    firebaseLoading = true;
+    try {
+      const res = await invoke("dashboard/firebase/envs", { connectionId });
+      firebaseEnvs = res.envs || [];
+      updateHostTitle();
+    } catch (err) {
+      showToast(`加载 Firebase 环境失败: ${errMsg(err)}`, "error");
+    } finally {
+      firebaseLoading = false;
+    }
+  }
+
+  async function handleFirebaseFetchToken(env) {
+    try {
+      return await invoke("dashboard/firebase/token", {
+        connectionId,
+        credentialPath: env.credentialPath,
+        envName: env.envName,
+      });
+    } catch (err) {
+      return {
+        success: false,
+        error: errMsg(err),
+        logs: [{ timestamp: new Date().toTimeString().slice(0, 8), level: "ERROR", message: errMsg(err) }],
+      };
+    }
+  }
+
+  async function handleFirebaseSend({ env, accessToken, url, payload }) {
+    try {
+      return await invoke("dashboard/firebase/send", {
+        connectionId,
+        credentialPath: env.credentialPath,
+        envName: env.envName,
+        accessToken,
+        url,
+        payload,
+      });
+    } catch (err) {
+      return {
+        success: false,
+        error: errMsg(err),
+        logs: [{ timestamp: new Date().toTimeString().slice(0, 8), level: "ERROR", message: errMsg(err) }],
+      };
+    }
+  }
+
   async function reloadAll() {
     try {
       await loadConfig();
-      await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+      if (activePage === "firebase") {
+        await loadFirebaseEnvs();
+      } else if (activePage === "sf") {
+        await loadSfOrgs(true);
+      } else {
+        await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+      }
       showToast("已重新加载配置与状态", "success");
     } catch (err) {
       showToast(`重载失败: ${errMsg(err)}`, "error");
@@ -421,6 +484,18 @@
   }
 
   let visibleSections = $derived.by(() => {
+    if (activePage === "firebase") {
+      return [
+        {
+          id: "firebase-envs",
+          title: "Firebase Messaging 多环境 Token & FCM v1 调用",
+          type: "firebase_envs",
+          colSpan: config.layout?.columns || 12,
+          collapsed: false,
+          visible: true,
+        },
+      ];
+    }
     const allowedTypes =
       activePage === "sf" ? ["sf_orgs"] : ["aws_sso", "ssm_tunnels"];
     const configured = (config.layout?.sections || []).filter(
@@ -468,6 +543,14 @@
     const ctx = window.dbxPlugin?.context || {};
     const pageParam = new URLSearchParams(window.location.search).get("page");
     if (
+      cid === "io.dbx.yobuzo-dashboard.firebase" ||
+      ctx?.databaseType === "yobuzo-firebase" ||
+      ctx?.connection?.plugin_connection_type === "yobuzo-firebase" ||
+      (!cid && pageParam === "firebase")
+    ) {
+      return "firebase";
+    }
+    if (
       cid === "io.dbx.yobuzo-dashboard.sf" ||
       ctx?.databaseType === "yobuzo-sf" ||
       ctx?.connection?.plugin_connection_type === "yobuzo-sf" ||
@@ -503,7 +586,8 @@
           activePage = next;
           connectionId = nextConn;
           loadScope().then(() => {
-            if (next === "sf") loadSfOrgs(true);
+            if (next === "firebase") loadFirebaseEnvs();
+            else if (next === "sf") loadSfOrgs(true);
             else Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
           });
         }
@@ -513,7 +597,9 @@
     try {
       await loadScope();
       await loadConfig();
-      if (activePage === "sf") {
+      if (activePage === "firebase") {
+        await loadFirebaseEnvs();
+      } else if (activePage === "sf") {
         await loadSfOrgs(true);
       } else {
         await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
@@ -574,7 +660,11 @@
         {#if connectionScope?.name}
           {connectionScope.name}
         {:else}
-          {activePage === "sf" ? "Salesforce 组织管理" : "AWS 环境管理 (SSO & SSM)"}
+          {activePage === "firebase"
+            ? "Firebase 推送环境管理"
+            : activePage === "sf"
+              ? "Salesforce 组织管理"
+              : "AWS 环境管理 (SSO & SSM)"}
         {/if}
       </h1>
       {#if activePage === "aws" && connectionScope?.awsAccountId}
@@ -660,6 +750,15 @@
               onSavePreset={handleSsmSavePreset}
               onCopyText={copyText}
               onAwsLogin={handleAwsLogin}
+            />
+          {:else if section.type === "firebase_envs"}
+            <FirebaseSection
+              envs={firebaseEnvs}
+              loading={firebaseLoading}
+              onRefreshEnvs={loadFirebaseEnvs}
+              onFetchToken={handleFirebaseFetchToken}
+              onSendFcm={handleFirebaseSend}
+              onCopyText={copyText}
             />
           {:else if section.type === "sf_orgs"}
             <SfOrgsSection
