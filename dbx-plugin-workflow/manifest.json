@@ -1,0 +1,163 @@
+{
+  "$schema": "https://raw.githubusercontent.com/t8y2/dbx/main/plugins/manifest.schema.json",
+  "manifest_version": 1,
+  "id": "io.dbx.workflow",
+  "name": "DBX Workflow Studio",
+  "version": "0.1.0",
+  "publisher": "yobuzo",
+  "description": "Visual n8n-style workflow builder, DBX MCP tool orchestrator, human-in-the-loop confirmation, and live execution monitor.",
+  "icon": "assets/plugin.svg",
+  "engines": {
+    "dbx": ">=0.6.0",
+    "host_api": "1"
+  },
+  "permissions": ["host.events"],
+  "entrypoints": {
+    "backend": {
+      "protocol_versions": [1],
+      "transport": "stdio-jsonl",
+      "executable": "bin/dbx-plugin-workflow"
+    },
+    "ui": {
+      "root": "ui",
+      "entry": "ui/index.html"
+    }
+  },
+  "contributions": [
+    {
+      "type": "connection-provider",
+      "id": "io.dbx.workflow.conn",
+      "label": "DBX Workflow Studio",
+      "icon": "assets/plugin.svg",
+      "database_type": "dbx-workflow",
+      "description": "Visual workflow orchestration and live execution monitor for AI agents.",
+      "workbench": "io.dbx.workflow.workbench",
+      "capabilities": ["test", "connect", "disconnect"],
+      "fields": [
+        {
+          "key": "display_name",
+          "label": "Connection Name",
+          "type": "text",
+          "default": "Workflow 工作流中心",
+          "binding": "name",
+          "required": true
+        }
+      ]
+    },
+    {
+      "type": "workbench",
+      "id": "io.dbx.workflow.workbench",
+      "label": "Workflow Studio",
+      "description": "Design visual workflows, monitor live agent execution, and inspect run history.",
+      "icon": "assets/plugin.svg"
+    },
+    {
+      "type": "command",
+      "id": "io.dbx.workflow.open",
+      "label": "Open Workflow Studio",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "io.dbx.workflow.workbench",
+        "presentation": "tab",
+        "reuse": "singleton"
+      }
+    },
+    {
+      "type": "context-menu",
+      "id": "io.dbx.workflow.ctx-open",
+      "label": "Open Workflow Studio",
+      "icon": "assets/plugin.svg",
+      "menu": "connection",
+      "action": {
+        "type": "open-workbench",
+        "workbench": "io.dbx.workflow.workbench"
+      }
+    },
+    {
+      "type": "menus",
+      "id": "io.dbx.workflow.menus",
+      "items": [
+        {
+          "location": "commandPalette",
+          "command": "io.dbx.workflow.open",
+          "group": "navigation",
+          "order": 46
+        },
+        {
+          "location": "appToolbar",
+          "command": "io.dbx.workflow.open",
+          "group": "navigation",
+          "order": 46,
+          "default_visible": true
+        },
+        {
+          "location": "appSidebar",
+          "command": "io.dbx.workflow.open",
+          "group": "navigation",
+          "order": 46
+        }
+      ]
+    },
+    {
+      "type": "mcp",
+      "id": "io.dbx.workflow.mcp",
+      "description": "Expose DBX visual workflows and real-time step/run reporting tools to AI assistants.",
+      "ai_tools": true,
+      "external_tools": true,
+      "toolsets": [
+        {
+          "id": "workflow",
+          "title": "DBX Workflow",
+          "description": "Discover workflows, start runs, report live step status, and finish runs."
+        }
+      ],
+      "tools": {
+        "list_workflows": {
+          "access": "read",
+          "toolset": "workflow"
+        },
+        "get_workflow_definition": {
+          "access": "read",
+          "toolset": "workflow"
+        },
+        "start_workflow_run": {
+          "access": "write",
+          "toolset": "workflow"
+        },
+        "report_workflow_step": {
+          "access": "write",
+          "toolset": "workflow"
+        },
+        "finish_workflow_run": {
+          "access": "write",
+          "toolset": "workflow"
+        }
+      }
+    }
+  ],
+  "localizations": {
+    "zh-CN": {
+      "name": "DBX 工作流编排中心",
+      "description": "可视化拖拽编排 DBX MCP 工具与人工确认节点，实时呈现 AI 执行流图与历史记录。",
+      "contributions": {
+        "io.dbx.workflow.conn": {
+          "label": "Workflow 工作流中心",
+          "description": "用于向 AI 公开工作流定义，并在 DBX 中实时查看运行流图与历史记录。",
+          "fields": {
+            "display_name": { "label": "连接名称" }
+          }
+        },
+        "io.dbx.workflow.workbench": {
+          "label": "工作流编排与监控",
+          "description": "可视化编排工作流、实时查看 AI 执行状态与历史记录。"
+        },
+        "io.dbx.workflow.open": {
+          "label": "打开工作流中心"
+        },
+        "io.dbx.workflow.ctx-open": {
+          "label": "打开工作流中心"
+        }
+      }
+    }
+  }
+}
