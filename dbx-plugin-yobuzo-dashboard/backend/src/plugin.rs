@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use crate::aws::{self, AwsLoginManager};
 use crate::config::{self, SsmTunnelPreset};
 use crate::firebase;
+use crate::proxy::ProxyManager;
 use crate::salesforce;
 use crate::scope::{ConnectionScope, ScopeStore};
 use crate::ssm::{TunnelManager, TunnelParams};
@@ -11,6 +12,7 @@ use crate::ssm::{TunnelManager, TunnelParams};
 pub struct DashboardPlugin {
     aws: AwsLoginManager,
     tunnels: TunnelManager,
+    proxies: ProxyManager,
     scopes: ScopeStore,
 }
 
@@ -19,6 +21,7 @@ impl DashboardPlugin {
         Self {
             aws: AwsLoginManager::new(),
             tunnels: TunnelManager::new(),
+            proxies: ProxyManager::new(),
             scopes: ScopeStore::load(),
         }
     }
@@ -58,22 +61,12 @@ impl PluginHandler for DashboardPlugin {
                     } else {
                         config::load_config()?;
                     }
-                    if sc.connection_type == "yobuzo-firebase"
-                        || !sc.firebase_credentials.is_empty()
-                    {
-                        match firebase::validate_credentials(&sc.firebase_credentials) {
-                            Ok(msg) => {
-                                return Ok(json!({
-                                    "success": true,
-                                    "message": msg,
-                                }));
-                            }
-                            Err(err) => {
-                                return Ok(json!({
-                                    "success": false,
-                                    "message": err,
-                                }));
-                            }
+                    if !sc.firebase_credentials.is_empty() {
+                        if let Err(err) = firebase::validate_credentials(&sc.firebase_credentials) {
+                            return Ok(json!({
+                                "success": false,
+                                "message": err,
+                            }));
                         }
                     }
                     if !sc.aws_account_id.is_empty() {
@@ -349,6 +342,42 @@ impl PluginHandler for DashboardPlugin {
                 Ok(firebase::send_fcm_message(
                     cred_path, env_name, token, url, payload,
                 ))
+            }
+            "dashboard/proxy/list" => {
+                let proxies = self.proxies.list();
+                Ok(json!({ "proxies": proxies }))
+            }
+            "dashboard/proxy/start" => {
+                let loaded = config::load_config()?;
+                let proxy_port = params
+                    .get("proxyPort")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .ok_or_else(|| PluginError::new(-32602, "Missing or invalid proxyPort"))?;
+                let tunnel_val = params
+                    .get("tunnel")
+                    .cloned()
+                    .ok_or_else(|| PluginError::new(-32602, "Missing tunnel params"))?;
+                let tunnel_params: TunnelParams = serde_json::from_value(tunnel_val)
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid tunnel params: {e}")))?;
+                let info = self.proxies.start(
+                    proxy_port,
+                    tunnel_params,
+                    loaded.config.settings.aws_cli_path,
+                    self.aws.clone(),
+                    self.tunnels.clone(),
+                    emitter.clone(),
+                )?;
+                Ok(json!({ "proxy": info }))
+            }
+            "dashboard/proxy/stop" => {
+                let proxy_port = params
+                    .get("proxyPort")
+                    .and_then(Value::as_u64)
+                    .and_then(|p| u16::try_from(p).ok())
+                    .ok_or_else(|| PluginError::new(-32602, "Missing or invalid proxyPort"))?;
+                self.proxies.stop(proxy_port, &self.tunnels)?;
+                Ok(json!({ "stopped": true, "proxyPort": proxy_port }))
             }
             _ => Err(PluginError::method_not_found(method)),
         }

@@ -3,6 +3,7 @@
   import AwsSsoSection from "./components/AwsSsoSection.svelte";
   import ConfigModal from "./components/ConfigModal.svelte";
   import FirebaseSection from "./components/FirebaseSection.svelte";
+  import QrSection from "./components/QrSection.svelte";
   import SfOrgsSection from "./components/SfOrgsSection.svelte";
   import SsmTunnelSection from "./components/SsmTunnelSection.svelte";
 
@@ -25,6 +26,8 @@
 
   let ssmTunnels = $state([]);
   let ssmBusyMap = $state({});
+  let ssmProxies = $state([]);
+  let proxyBusy = $state(false);
 
   let sfOrgs = $state([]);
   let sfLoading = $state(false);
@@ -135,6 +138,41 @@
       ssmTunnels = res.tunnels || [];
     } catch (err) {
       showToast(`加载 SSM 隧道失败: ${errMsg(err)}`, "error");
+    }
+  }
+
+  async function loadProxies() {
+    try {
+      const res = await invoke("dashboard/proxy/list");
+      ssmProxies = res.proxies || [];
+    } catch {
+      // Ignore silent poll errors
+    }
+  }
+
+  async function handleProxyStart({ proxyPort, tunnel }) {
+    proxyBusy = true;
+    try {
+      await invoke("dashboard/proxy/start", { proxyPort: Number(proxyPort), tunnel });
+      showToast(`按需代理已开启，正在监听 127.0.0.1:${proxyPort} 等待 MySQL 连接`, "success");
+      await Promise.all([loadProxies(), loadSsmTunnels()]);
+    } catch (err) {
+      showToast(`开启代理失败: ${errMsg(err)}`, "error");
+    } finally {
+      proxyBusy = false;
+    }
+  }
+
+  async function handleProxyStop(proxyPort) {
+    proxyBusy = true;
+    try {
+      await invoke("dashboard/proxy/stop", { proxyPort: Number(proxyPort) });
+      showToast(`已停止代理端口 ${proxyPort}`, "success");
+      await Promise.all([loadProxies(), loadSsmTunnels()]);
+    } catch (err) {
+      showToast(`停止代理失败: ${errMsg(err)}`, "error");
+    } finally {
+      proxyBusy = false;
     }
   }
 
@@ -484,6 +522,18 @@
   }
 
   let visibleSections = $derived.by(() => {
+    if (activePage === "qr") {
+      return [
+        {
+          id: "qr-generator",
+          title: "Deeplink / DriverLink 二维码生成器",
+          type: "qr_generator",
+          colSpan: config.layout?.columns || 12,
+          collapsed: false,
+          visible: true,
+        },
+      ];
+    }
     if (activePage === "firebase") {
       return [
         {
@@ -538,10 +588,36 @@
 
   let unlistenEvents = null;
 
+  let awsLoaded = false;
+  let sfLoaded = false;
+  let firebaseLoaded = false;
+
+  async function switchPage(next) {
+    if (next === activePage) return;
+    activePage = next;
+    updateHostTitle();
+    if (next === "aws" && !awsLoaded) {
+      awsLoaded = true;
+      await Promise.all([loadAwsProfiles(), loadSsmTunnels(), loadProxies()]);
+    } else if (next === "sf" && !sfLoaded) {
+      sfLoaded = true;
+      await loadSfOrgs(true);
+    } else if (next === "firebase" && !firebaseLoaded) {
+      firebaseLoaded = true;
+      await loadFirebaseEnvs();
+    }
+  }
+
   function resolveActivePage() {
     const cid = window.dbxPlugin?.contributionId || "";
     const ctx = window.dbxPlugin?.context || {};
     const pageParam = new URLSearchParams(window.location.search).get("page");
+    if (
+      cid === "io.dbx.yobuzo-dashboard.qr" ||
+      (!cid && pageParam === "qr")
+    ) {
+      return "qr";
+    }
     if (
       cid === "io.dbx.yobuzo-dashboard.firebase" ||
       ctx?.databaseType === "yobuzo-firebase" ||
@@ -588,7 +664,7 @@
           loadScope().then(() => {
             if (next === "firebase") loadFirebaseEnvs();
             else if (next === "sf") loadSfOrgs(true);
-            else Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+            else Promise.all([loadAwsProfiles(), loadSsmTunnels(), loadProxies()]);
           });
         }
       });
@@ -598,11 +674,18 @@
       await loadScope();
       await loadConfig();
       if (activePage === "firebase") {
+        firebaseLoaded = true;
         await loadFirebaseEnvs();
       } else if (activePage === "sf") {
+        sfLoaded = true;
         await loadSfOrgs(true);
       } else {
-        await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+        awsLoaded = true;
+        await Promise.all([loadAwsProfiles(), loadSsmTunnels(), loadProxies()]);
+      }
+      // Preload lightweight Firebase env list in background so badge count is visible
+      if (activePage !== "firebase") {
+        loadFirebaseEnvs().then(() => { firebaseLoaded = true; }).catch(() => {});
       }
     } catch (err) {
       showToast(`初始化失败: ${errMsg(err)}`, "error");
@@ -643,6 +726,7 @@
       );
       if (anyLoggingIn) loadAwsProfiles();
       if (anyTunnelActive) loadSsmTunnels();
+      if (ssmProxies.length > 0) loadProxies();
     }, 2500);
   });
 
@@ -699,6 +783,56 @@
     </div>
   </header>
 
+  <nav class="area-nav" aria-label="功能区切换">
+    <button
+      type="button"
+      class="area-tab"
+      class:active={activePage === "aws"}
+      onclick={() => switchPage("aws")}
+    >
+      <span>AWS 环境 (SSO & SSM)</span>
+      {#if awsProfiles.length > 0}
+        <span class="area-badge">
+          {awsProfiles.filter((p) => p.status === "valid").length}/{awsProfiles.length}
+        </span>
+      {/if}
+      {#if ssmProxies.length > 0}
+        <span class="area-badge area-badge-ok">代理 {ssmProxies.length}</span>
+      {/if}
+    </button>
+    <button
+      type="button"
+      class="area-tab"
+      class:active={activePage === "sf"}
+      onclick={() => switchPage("sf")}
+    >
+      <span>Salesforce 组织</span>
+      {#if sfOrgs.length > 0}
+        <span class="area-badge">{sfOrgs.length}</span>
+      {/if}
+    </button>
+    <button
+      type="button"
+      class="area-tab"
+      class:active={activePage === "firebase"}
+      onclick={() => switchPage("firebase")}
+    >
+      <span>Firebase 推送</span>
+      {#if firebaseEnvs.length > 0}
+        <span class="area-badge">{firebaseEnvs.length}</span>
+      {/if}
+    </button>
+    <button
+      type="button"
+      class="area-tab"
+      class:active={activePage === "qr"}
+      onclick={() => switchPage("qr")}
+    >
+      <span>QR 生成</span>
+      <span class="area-badge">6</span>
+    </button>
+  </nav>
+
   {#if toast}
     <div class="toast toast-{toast.type}">{toast.message}</div>
   {/if}
@@ -744,13 +878,19 @@
               {awsProfiles}
               {selectedProfile}
               busyMap={ssmBusyMap}
+              proxies={ssmProxies}
+              {proxyBusy}
               onStart={handleSsmStart}
               onStop={handleSsmStop}
               onDelete={handleSsmDelete}
               onSavePreset={handleSsmSavePreset}
               onCopyText={copyText}
               onAwsLogin={handleAwsLogin}
+              onProxyStart={handleProxyStart}
+              onProxyStop={handleProxyStop}
             />
+          {:else if section.type === "qr_generator"}
+            <QrSection onCopyText={copyText} onNotify={showToast} />
           {:else if section.type === "firebase_envs"}
             <FirebaseSection
               envs={firebaseEnvs}
@@ -845,8 +985,64 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
     flex-wrap: wrap;
+  }
+
+  .area-nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+
+  .area-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  }
+
+  .area-tab:hover {
+    color: var(--text);
+    border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+  }
+
+  .area-tab.active {
+    color: var(--text);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+    font-weight: 600;
+  }
+
+  .area-badge {
+    font-size: 11px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+
+  .area-tab.active .area-badge {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .area-badge-ok {
+    color: var(--ok) !important;
+    border-color: color-mix(in srgb, var(--ok) 45%, transparent) !important;
   }
 
   .topbar-left {

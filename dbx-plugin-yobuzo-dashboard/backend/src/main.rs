@@ -3,6 +3,7 @@ mod config;
 mod firebase;
 mod plugin;
 mod process_util;
+mod proxy;
 mod salesforce;
 mod scope;
 mod ssm;

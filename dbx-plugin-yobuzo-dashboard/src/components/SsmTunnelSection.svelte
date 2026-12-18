@@ -4,15 +4,66 @@
     awsProfiles = [],
     selectedProfile = "",
     busyMap = {},
+    proxies = [],
+    proxyBusy = false,
     onStart,
     onStop,
     onDelete,
     onSavePreset,
     onCopyText,
     onAwsLogin,
+    onProxyStart,
+    onProxyStop,
   } = $props();
 
   let showAllProfiles = $state(false);
+  let proxyTunnelId = $state("");
+  let proxyPort = $state(3305);
+  let expandedProxyLogPort = $state(0);
+
+  let proxyCandidates = $derived(
+    tunnels.filter(
+      (t) => !t.id.startsWith("__proxy_") && t.target?.trim() && t.remoteHost?.trim()
+    )
+  );
+
+  $effect(() => {
+    if (
+      proxyCandidates.length > 0 &&
+      (!proxyTunnelId || !proxyCandidates.some((t) => t.id === proxyTunnelId))
+    ) {
+      const preferred =
+        proxyCandidates.find((t) => t.profile === selectedProfile) || proxyCandidates[0];
+      proxyTunnelId = preferred.id;
+      proxyPort = Number(preferred.localPort) || 3305;
+    }
+  });
+
+  function onSelectProxyTunnel(id) {
+    proxyTunnelId = id;
+    const found = proxyCandidates.find((t) => t.id === id);
+    if (found?.localPort) {
+      proxyPort = Number(found.localPort);
+    }
+  }
+
+  function submitStartProxy() {
+    const t = proxyCandidates.find((c) => c.id === proxyTunnelId);
+    if (!t) return;
+    onProxyStart?.({
+      proxyPort: Number(proxyPort),
+      tunnel: {
+        id: t.id,
+        label: t.label,
+        profile: t.profile,
+        region: t.region,
+        target: t.target,
+        remoteHost: t.remoteHost,
+        remotePort: Number(t.remotePort),
+        localPort: Number(t.localPort),
+      },
+    });
+  }
 
   function findProfile(name) {
     return awsProfiles.find((p) => p.name === name) || null;
@@ -137,6 +188,103 @@
 </script>
 
 <div class="module-body">
+  <div class="proxy-panel">
+    <div class="proxy-head">
+      <div>
+        <strong>按需自动唤醒代理 (MySQL 透传)</strong>
+        <span class="muted-text"> · 默认关闭；手动开启后监听本地端口，收到 MySQL 请求时自动检查 SSO 并拉起 SSM 转发</span>
+      </div>
+      {#if proxies.length === 0}
+        <span class="badge badge-muted">未开启</span>
+      {:else}
+        <span class="badge badge-ok">已开启 {proxies.length} 个代理</span>
+      {/if}
+    </div>
+
+    <div class="proxy-controls">
+      <label class="proxy-field">
+        <span>目标转发环境</span>
+        <select
+          class="input"
+          value={proxyTunnelId}
+          onchange={(e) => onSelectProxyTunnel(e.currentTarget.value)}
+          disabled={proxyCandidates.length === 0}
+        >
+          {#if proxyCandidates.length === 0}
+            <option value="">无可用 SSM 隧道预设</option>
+          {:else}
+            {#each proxyCandidates as cand (cand.id)}
+              <option value={cand.id}>
+                {cand.label} ({cand.profile} · :{cand.localPort})
+              </option>
+            {/each}
+          {/if}
+        </select>
+      </label>
+
+      <label class="proxy-field proxy-port-field">
+        <span>监听端口 (Proxy Port)</span>
+        <input class="input" type="number" min="1" max="65535" bind:value={proxyPort} />
+      </label>
+
+      <button
+        type="button"
+        class="btn btn-primary btn-sm"
+        disabled={proxyBusy || proxyCandidates.length === 0 || !proxyPort}
+        onclick={submitStartProxy}
+      >
+        {proxyBusy ? "处理中..." : "开启按需代理"}
+      </button>
+    </div>
+
+    {#if proxies.length > 0}
+      <div class="proxy-list">
+        {#each proxies as p (p.proxyPort)}
+          <div class="proxy-item">
+            <div class="proxy-item-top">
+              <div class="proxy-item-info">
+                <span class="badge {p.status === 'waking' ? 'badge-warn' : 'badge-ok'}">
+                  {p.status === "waking" ? "正在唤醒 SSM..." : `监听中 :${p.proxyPort}`}
+                </span>
+                <strong>127.0.0.1:{p.proxyPort}</strong>
+                <span class="muted-text">→ {p.label} ({p.profile})</span>
+                <span class="muted-text">
+                  · 内部 SSM: {p.internalPort ? `127.0.0.1:${p.internalPort}` : "待连接唤醒"}
+                  · 活跃 {p.activeConnections} / 累计 {p.totalConnections}
+                </span>
+              </div>
+              <div class="proxy-item-actions">
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  onclick={() =>
+                    (expandedProxyLogPort =
+                      expandedProxyLogPort === p.proxyPort ? 0 : p.proxyPort)}
+                >
+                  {expandedProxyLogPort === p.proxyPort ? "收起日志" : `日志 (${p.logs?.length || 0})`}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  disabled={proxyBusy}
+                  onclick={() => onProxyStop?.(p.proxyPort)}
+                >
+                  停止代理
+                </button>
+              </div>
+            </div>
+            {#if p.lastError}
+              <div class="proxy-err">{p.lastError}</div>
+            {/if}
+            {#if expandedProxyLogPort === p.proxyPort && p.logs?.length}
+              <pre class="proxy-logs">{p.logs.join("\n")}</pre>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+
   <div class="prereq-banner">
     <span>前置条件：启动 SSM 端口转发前，需确保对应 AWS Profile 的 SSO 登录处于有效状态。</span>
   </div>
@@ -359,3 +507,88 @@
     {/each}
   </div>
 </div>
+
+<style>
+  .proxy-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border-radius: 8px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .proxy-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+  .proxy-controls {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .proxy-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--muted);
+    flex: 1 1 240px;
+  }
+  .proxy-port-field {
+    flex: 0 0 140px;
+  }
+  .proxy-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .proxy-item {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+  .proxy-item-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .proxy-item-info {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .proxy-item-actions {
+    display: flex;
+    gap: 6px;
+  }
+  .proxy-err {
+    font-size: 12px;
+    color: var(--err);
+  }
+  .proxy-logs {
+    margin: 0;
+    padding: 8px;
+    border-radius: 6px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11px;
+    max-height: 180px;
+    overflow: auto;
+    white-space: pre-wrap;
+  }
+</style>

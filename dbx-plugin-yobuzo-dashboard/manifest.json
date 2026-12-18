@@ -2,10 +2,10 @@
   "$schema": "https://raw.githubusercontent.com/t8y2/dbx/main/plugins/manifest.schema.json",
   "manifest_version": 1,
   "id": "io.dbx.yobuzo-dashboard",
-  "name": "Yobuzo Env Dashboard",
+  "name": "Yobuzo Workspace",
   "version": "0.1.0",
   "publisher": "yobuzo",
-  "description": "Manage AWS SSO login, SSM RDS port forwarding, and Salesforce orgs in separate DBX connections and workbenches.",
+  "description": "Unified workbench for AWS SSO/SSM & MySQL on-demand proxy, Salesforce orgs, and Firebase Messaging.",
   "icon": "assets/plugin.svg",
   "engines": {
     "dbx": ">=0.5.68",
@@ -26,19 +26,19 @@
   "contributions": [
     {
       "type": "connection-provider",
-      "id": "io.dbx.yobuzo-dashboard.conn-aws",
-      "label": "AWS Env (SSO & SSM)",
+      "id": "io.dbx.yobuzo-dashboard.conn",
+      "label": "Yobuzo Workspace",
       "icon": "assets/plugin.svg",
-      "database_type": "yobuzo-aws",
-      "description": "Manage AWS SSO login and SSM RDS port forwarding scoped by AWS Account.",
-      "workbench": "io.dbx.yobuzo-dashboard.aws",
+      "database_type": "yobuzo-workspace",
+      "description": "Unified connection for AWS SSO/SSM, Salesforce Orgs, and Firebase Messaging.",
+      "workbench": "io.dbx.yobuzo-dashboard.workbench",
       "capabilities": ["test", "connect", "disconnect"],
       "fields": [
         {
           "key": "display_name",
           "label": "Connection Name",
           "type": "text",
-          "default": "AWS 环境",
+          "default": "Yobuzo 环境",
           "binding": "name",
           "required": true
         },
@@ -52,111 +52,54 @@
         },
         {
           "key": "aws_profile_filter",
-          "label": "Profile Name Filter (Optional)",
+          "label": "AWS Profile Filter (Optional)",
           "type": "text",
           "default": "",
           "binding": "config",
           "placeholder": "e.g. staging"
         },
         {
-          "key": "config_path",
-          "label": "External YAML Path (Optional)",
-          "type": "text",
-          "default": "",
-          "binding": "config",
-          "placeholder": "C:\\path\\to\\dashboard.yaml"
-        }
-      ]
-    },
-    {
-      "type": "connection-provider",
-      "id": "io.dbx.yobuzo-dashboard.conn-sf",
-      "label": "Salesforce Orgs",
-      "icon": "assets/plugin.svg",
-      "database_type": "yobuzo-sf",
-      "description": "Manage Salesforce CLI (sf) orgs filtered by org types.",
-      "workbench": "io.dbx.yobuzo-dashboard.sf",
-      "capabilities": ["test", "connect", "disconnect"],
-      "fields": [
-        {
-          "key": "display_name",
-          "label": "Connection Name",
-          "type": "text",
-          "default": "Salesforce 环境",
-          "binding": "name",
-          "required": true
-        },
-        {
           "key": "include_production",
-          "label": "Include Production / Org",
+          "label": "SF: Include Production / Org",
           "type": "boolean",
           "default": true,
           "binding": "config"
         },
         {
           "key": "include_sandbox",
-          "label": "Include Sandbox",
+          "label": "SF: Include Sandbox",
           "type": "boolean",
           "default": true,
           "binding": "config"
         },
         {
           "key": "include_scratch",
-          "label": "Include Scratch Orgs",
+          "label": "SF: Include Scratch Orgs",
           "type": "boolean",
           "default": true,
           "binding": "config"
         },
         {
           "key": "include_devhub",
-          "label": "Include DevHub",
+          "label": "SF: Include DevHub",
           "type": "boolean",
           "default": true,
           "binding": "config"
         },
         {
           "key": "hide_expired",
-          "label": "Hide Expired Orgs by Default",
+          "label": "SF: Hide Expired Orgs by Default",
           "type": "boolean",
           "default": false,
           "binding": "config"
         },
         {
-          "key": "config_path",
-          "label": "External YAML Path (Optional)",
-          "type": "text",
-          "default": "",
-          "binding": "config",
-          "placeholder": "C:\\path\\to\\dashboard.yaml"
-        }
-      ]
-    },
-    {
-      "type": "connection-provider",
-      "id": "io.dbx.yobuzo-dashboard.conn-firebase",
-      "label": "Firebase Messaging (FCM)",
-      "icon": "assets/plugin.svg",
-      "database_type": "yobuzo-firebase",
-      "description": "Manage Firebase Service Account credentials for multiple environments, acquire OAuth2 tokens, and send FCM v1 test messages.",
-      "workbench": "io.dbx.yobuzo-dashboard.firebase",
-      "capabilities": ["test", "connect", "disconnect"],
-      "fields": [
-        {
-          "key": "display_name",
-          "label": "Connection Name",
-          "type": "text",
-          "default": "Firebase 环境",
-          "binding": "name",
-          "required": true
-        },
-        {
           "key": "firebase_credentials",
-          "label": "Firebase Credential JSON Files (separate multiple with ; or newline, optional env=path)",
+          "label": "Firebase Credential JSON Files (Optional, separate multiple with ; or newline, supports env=path)",
           "type": "text",
           "default": "",
           "binding": "config",
-          "required": true,
-          "placeholder": "staging=C:\\keys\\yobuzo-staging-adminsdk.json; prod=C:\\keys\\yobuzo-prod-adminsdk.json"
+          "placeholder": "app=C:\\keys\\yobuzo-app.json; dev=C:\\keys\\yobuzo-dev.json"
         },
         {
           "key": "config_path",
@@ -170,89 +113,31 @@
     },
     {
       "type": "workbench",
-      "id": "io.dbx.yobuzo-dashboard.aws",
-      "label": "AWS Env (SSO & SSM)",
-      "description": "AWS SSO login and RDS SSM port forwarding.",
-      "icon": "assets/plugin.svg"
-    },
-    {
-      "type": "workbench",
-      "id": "io.dbx.yobuzo-dashboard.sf",
-      "label": "Salesforce Orgs",
-      "description": "Manage Salesforce CLI (sf) orgs.",
-      "icon": "assets/plugin.svg"
-    },
-    {
-      "type": "workbench",
-      "id": "io.dbx.yobuzo-dashboard.firebase",
-      "label": "Firebase Messaging",
-      "description": "Acquire Firebase OAuth2 access tokens and send FCM v1 messages.",
+      "id": "io.dbx.yobuzo-dashboard.workbench",
+      "label": "Yobuzo Workspace",
+      "description": "Manage AWS SSO/SSM, Salesforce Orgs, and Firebase Messaging in one place.",
       "icon": "assets/plugin.svg"
     },
     {
       "type": "command",
-      "id": "io.dbx.yobuzo-dashboard.open-aws",
-      "label": "Open AWS Env (SSO & SSM)",
+      "id": "io.dbx.yobuzo-dashboard.open",
+      "label": "Open Yobuzo Workspace",
       "action": {
         "type": "open-workbench",
-        "workbench": "io.dbx.yobuzo-dashboard.aws",
-        "presentation": "tab",
-        "reuse": "singleton"
-      }
-    },
-    {
-      "type": "command",
-      "id": "io.dbx.yobuzo-dashboard.open-sf",
-      "label": "Open Salesforce Orgs",
-      "action": {
-        "type": "open-workbench",
-        "workbench": "io.dbx.yobuzo-dashboard.sf",
-        "presentation": "tab",
-        "reuse": "singleton"
-      }
-    },
-    {
-      "type": "command",
-      "id": "io.dbx.yobuzo-dashboard.open-firebase",
-      "label": "Open Firebase Messaging",
-      "action": {
-        "type": "open-workbench",
-        "workbench": "io.dbx.yobuzo-dashboard.firebase",
+        "workbench": "io.dbx.yobuzo-dashboard.workbench",
         "presentation": "tab",
         "reuse": "singleton"
       }
     },
     {
       "type": "context-menu",
-      "id": "io.dbx.yobuzo-dashboard.ctx-aws",
-      "label": "Open AWS Env (SSO & SSM)",
+      "id": "io.dbx.yobuzo-dashboard.ctx-open",
+      "label": "Open Yobuzo Workspace",
       "icon": "assets/plugin.svg",
       "menu": "connection",
       "action": {
         "type": "open-workbench",
-        "workbench": "io.dbx.yobuzo-dashboard.aws"
-      }
-    },
-    {
-      "type": "context-menu",
-      "id": "io.dbx.yobuzo-dashboard.ctx-sf",
-      "label": "Open Salesforce Orgs",
-      "icon": "assets/plugin.svg",
-      "menu": "connection",
-      "action": {
-        "type": "open-workbench",
-        "workbench": "io.dbx.yobuzo-dashboard.sf"
-      }
-    },
-    {
-      "type": "context-menu",
-      "id": "io.dbx.yobuzo-dashboard.ctx-firebase",
-      "label": "Open Firebase Messaging",
-      "icon": "assets/plugin.svg",
-      "menu": "connection",
-      "action": {
-        "type": "open-workbench",
-        "workbench": "io.dbx.yobuzo-dashboard.firebase"
+        "workbench": "io.dbx.yobuzo-dashboard.workbench"
       }
     },
     {
@@ -261,133 +146,59 @@
       "items": [
         {
           "location": "commandPalette",
-          "command": "io.dbx.yobuzo-dashboard.open-aws",
+          "command": "io.dbx.yobuzo-dashboard.open",
           "group": "navigation",
           "order": 45
         },
         {
-          "location": "commandPalette",
-          "command": "io.dbx.yobuzo-dashboard.open-sf",
-          "group": "navigation",
-          "order": 46
-        },
-        {
-          "location": "commandPalette",
-          "command": "io.dbx.yobuzo-dashboard.open-firebase",
-          "group": "navigation",
-          "order": 47
-        },
-        {
           "location": "appToolbar",
-          "command": "io.dbx.yobuzo-dashboard.open-aws",
+          "command": "io.dbx.yobuzo-dashboard.open",
           "group": "navigation",
           "order": 45,
           "default_visible": true
         },
         {
-          "location": "appToolbar",
-          "command": "io.dbx.yobuzo-dashboard.open-sf",
-          "group": "navigation",
-          "order": 46,
-          "default_visible": true
-        },
-        {
-          "location": "appToolbar",
-          "command": "io.dbx.yobuzo-dashboard.open-firebase",
-          "group": "navigation",
-          "order": 47,
-          "default_visible": true
-        },
-        {
           "location": "appSidebar",
-          "command": "io.dbx.yobuzo-dashboard.open-aws",
+          "command": "io.dbx.yobuzo-dashboard.open",
           "group": "navigation",
           "order": 45
-        },
-        {
-          "location": "appSidebar",
-          "command": "io.dbx.yobuzo-dashboard.open-sf",
-          "group": "navigation",
-          "order": 46
-        },
-        {
-          "location": "appSidebar",
-          "command": "io.dbx.yobuzo-dashboard.open-firebase",
-          "group": "navigation",
-          "order": 47
         }
       ]
     }
   ],
   "localizations": {
     "zh-CN": {
-      "name": "环境管理控制台",
-      "description": "通过外部 YAML 配置定制布局，分别管理 AWS SSO/SSM 端口转发与 Salesforce 组织。",
+      "name": "Yobuzo 环境控制台",
+      "description": "统一在一个连接与工作台中切换管理 AWS SSO/SSM 按需代理、Salesforce 组织与 Firebase 推送。",
       "contributions": {
-        "io.dbx.yobuzo-dashboard.conn-aws": {
-          "label": "AWS 环境",
-          "description": "按 AWS 账号过滤管理 AWS SSO 登录与 SSM 数据库端口转发。",
+        "io.dbx.yobuzo-dashboard.conn": {
+          "label": "Yobuzo 环境",
+          "description": "统一配置 AWS 过滤、Salesforce 组织类型与 Firebase 多环境证书，在一个工作台中切换管理。",
           "fields": {
             "display_name": { "label": "连接名称" },
             "aws_account_id": { "label": "AWS Account ID（可选，留空显示全部）" },
-            "aws_profile_filter": { "label": "Profile 名称过滤（可选）" },
-            "config_path": { "label": "外部 YAML 配置路径（可选）" }
-          }
-        },
-        "io.dbx.yobuzo-dashboard.conn-sf": {
-          "label": "Salesforce 环境",
-          "description": "按勾选的组织类型过滤并管理 Salesforce CLI (sf) 组织。",
-          "fields": {
-            "display_name": { "label": "连接名称" },
-            "include_production": { "label": "包含 Production / Org" },
-            "include_sandbox": { "label": "包含 Sandbox" },
-            "include_scratch": { "label": "包含 Scratch Org" },
-            "include_devhub": { "label": "包含 DevHub" },
-            "hide_expired": { "label": "默认隐藏已过期组织" },
-            "config_path": { "label": "外部 YAML 配置路径（可选）" }
-          }
-        },
-        "io.dbx.yobuzo-dashboard.aws": {
-          "label": "AWS 环境管理",
-          "description": "管理 AWS SSO 登录与 SSM 数据库端口转发。"
-        },
-        "io.dbx.yobuzo-dashboard.sf": {
-          "label": "Salesforce 组织",
-          "description": "查看并管理 Salesforce CLI (sf) 组织。"
-        },
-        "io.dbx.yobuzo-dashboard.open-aws": {
-          "label": "打开 AWS 环境管理"
-        },
-        "io.dbx.yobuzo-dashboard.open-sf": {
-          "label": "打开 Salesforce 组织"
-        },
-        "io.dbx.yobuzo-dashboard.ctx-aws": {
-          "label": "打开 AWS 环境管理"
-        },
-        "io.dbx.yobuzo-dashboard.ctx-sf": {
-          "label": "打开 Salesforce 组织"
-        },
-        "io.dbx.yobuzo-dashboard.conn-firebase": {
-          "label": "Firebase 推送环境",
-          "description": "通过 Connection 指定一个或多个 Firebase 证书 JSON 文件，区分多环境获取 Token 并测试 FCM v1 推送。",
-          "fields": {
-            "display_name": { "label": "连接名称" },
+            "aws_profile_filter": { "label": "AWS Profile 名称过滤（可选）" },
+            "include_production": { "label": "Salesforce：包含 Production / Org" },
+            "include_sandbox": { "label": "Salesforce：包含 Sandbox" },
+            "include_scratch": { "label": "Salesforce：包含 Scratch Org" },
+            "include_devhub": { "label": "Salesforce：包含 DevHub" },
+            "hide_expired": { "label": "Salesforce：默认隐藏已过期组织" },
             "firebase_credentials": {
-              "label": "Firebase 证书文件路径（多个用 ; 或换行分隔，支持 环境名=路径）",
-              "placeholder": "staging=C:\\keys\\yobuzo-staging.json; prod=C:\\keys\\yobuzo-prod.json"
+              "label": "Firebase 证书文件路径（可选，多个用 ; 或换行分隔，支持 环境名=路径）",
+              "placeholder": "app=C:\\keys\\yobuzo-app.json; dev=C:\\keys\\yobuzo-dev.json"
             },
             "config_path": { "label": "外部 YAML 配置路径（可选）" }
           }
         },
-        "io.dbx.yobuzo-dashboard.firebase": {
-          "label": "Firebase 推送管理",
-          "description": "获取 Firebase OAuth2 Access Token 并调用 FCM v1 messages:send 接口。"
+        "io.dbx.yobuzo-dashboard.workbench": {
+          "label": "Yobuzo 环境工作台",
+          "description": "统一管理 AWS SSO/SSM、Salesforce 组织与 Firebase 推送。"
         },
-        "io.dbx.yobuzo-dashboard.open-firebase": {
-          "label": "打开 Firebase 推送管理"
+        "io.dbx.yobuzo-dashboard.open": {
+          "label": "打开 Yobuzo 环境工作台"
         },
-        "io.dbx.yobuzo-dashboard.ctx-firebase": {
-          "label": "打开 Firebase 推送管理"
+        "io.dbx.yobuzo-dashboard.ctx-open": {
+          "label": "打开 Yobuzo 环境工作台"
         }
       }
     }
