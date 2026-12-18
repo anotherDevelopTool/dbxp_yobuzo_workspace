@@ -1,6 +1,7 @@
 mod aws;
 mod config;
 mod firebase;
+mod mcp;
 mod plugin;
 mod process_util;
 mod proxy;

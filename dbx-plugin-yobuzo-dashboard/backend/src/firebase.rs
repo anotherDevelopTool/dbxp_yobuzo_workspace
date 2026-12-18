@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -403,6 +404,24 @@ pub fn send_fcm_message(
     custom_url: Option<&str>,
     payload: Value,
 ) -> Value {
+    send_fcm_message_with_options(
+        credential_path,
+        env_name_hint,
+        provided_token,
+        custom_url,
+        payload,
+        true,
+    )
+}
+
+pub fn send_fcm_message_with_options(
+    credential_path: Option<&str>,
+    env_name_hint: Option<&str>,
+    provided_token: Option<&str>,
+    custom_url: Option<&str>,
+    payload: Value,
+    allow_auto_fetch: bool,
+) -> Value {
     let mut logs = Vec::new();
     let mut active_token = provided_token
         .map(str::trim)
@@ -414,6 +433,30 @@ pub fn send_fcm_message(
     if let Some(path) = credential_path {
         if let Ok(sa) = read_service_account(path) {
             project_id = sa.project_id.trim().to_string();
+        }
+    }
+
+    if active_token.is_none() && !allow_auto_fetch {
+        if let Some(cached) = load_valid_cached_token(credential_path, env_name_hint) {
+            active_token = Some(cached.access_token);
+            expires_at = Some(cached.expires_at);
+            if project_id.is_empty() {
+                project_id = cached.project_id;
+            }
+            push_log(
+                &mut logs,
+                "INFO",
+                "已从 DBX 本地缓存读取有效 Firebase Access Token",
+            );
+        } else {
+            let msg = "当前环境尚未在 DBX 中获取有效的 Firebase Access Token（或已过期）。请打开 DBX 桌面端 → Yobuzo Workspace → Firebase 面板，选择目标环境点击「获取 Token」后重试。".to_string();
+            push_log(&mut logs, "ERROR", &msg);
+            return json!({
+                "success": false,
+                "tokenRequired": true,
+                "error": msg,
+                "logs": logs,
+            });
         }
     }
 
@@ -525,11 +568,18 @@ pub fn send_fcm_message(
         Err(ureq::Error::Status(code, response)) => {
             let body_str = response.into_string().unwrap_or_default();
             let body_json = serde_json::from_str::<Value>(&body_str).unwrap_or(Value::String(body_str.clone()));
-            let msg = format!("FCM 推送返回错误 (HTTP {code}, 耗时 {elapsed_ms}ms): {body_str}");
+            let mut msg = format!("FCM 推送返回错误 (HTTP {code}, 耗时 {elapsed_ms}ms): {body_str}");
+            let token_required = code == 401 && !allow_auto_fetch;
+            if token_required {
+                msg = format!(
+                    "{msg}\n提示：Firebase Access Token 已失效或未授权，请打开 DBX 桌面端 → Yobuzo Workspace → Firebase 面板重新点击「获取 Token」后重试。"
+                );
+            }
             push_log(&mut logs, "ERROR", &msg);
             json!({
                 "success": false,
                 "status": code,
+                "tokenRequired": token_required,
                 "url": target_url,
                 "responseBody": body_json,
                 "accessToken": token,
@@ -554,4 +604,515 @@ pub fn send_fcm_message(
             })
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedFirebaseToken {
+    pub env_name: String,
+    pub credential_path: String,
+    pub project_id: String,
+    pub access_token: String,
+    pub expires_at: i64,
+    pub updated_at: i64,
+}
+
+fn token_cache_path() -> PathBuf {
+    crate::config::data_dir().join("firebase-tokens.json")
+}
+
+fn read_token_cache() -> HashMap<String, CachedFirebaseToken> {
+    let path = token_cache_path();
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save_cached_token(
+    env_name: &str,
+    credential_path: &str,
+    project_id: &str,
+    access_token: &str,
+    expires_at: i64,
+) {
+    let key = credential_path.trim().to_string();
+    if key.is_empty() || access_token.trim().is_empty() {
+        return;
+    }
+    let mut cache = read_token_cache();
+    cache.insert(
+        key.clone(),
+        CachedFirebaseToken {
+            env_name: env_name.trim().to_string(),
+            credential_path: key,
+            project_id: project_id.trim().to_string(),
+            access_token: access_token.trim().to_string(),
+            expires_at,
+            updated_at: chrono::Utc::now().timestamp(),
+        },
+    );
+    let path = token_cache_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(json_str) = serde_json::to_string_pretty(&cache) {
+        let _ = fs::write(path, json_str);
+    }
+}
+
+pub fn load_valid_cached_token(
+    credential_path: Option<&str>,
+    env_name: Option<&str>,
+) -> Option<CachedFirebaseToken> {
+    let cache = read_token_cache();
+    let now = chrono::Utc::now().timestamp();
+    let is_valid = |entry: &CachedFirebaseToken| -> bool {
+        !entry.access_token.trim().is_empty() && entry.expires_at > now + 30
+    };
+
+    if let Some(path) = credential_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(entry) = cache.get(path).filter(|e| is_valid(e)) {
+            return Some(entry.clone());
+        }
+        if let Some(entry) = cache
+            .values()
+            .find(|e| e.credential_path.eq_ignore_ascii_case(path) && is_valid(e))
+        {
+            return Some(entry.clone());
+        }
+    }
+
+    if let Some(name) = env_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(entry) = cache
+            .values()
+            .find(|e| e.env_name.eq_ignore_ascii_case(name) && is_valid(e))
+        {
+            return Some(entry.clone());
+        }
+    }
+
+    None
+}
+
+pub fn token_status_for_env(credential_path: &str, env_name: &str) -> (bool, Option<i64>) {
+    match load_valid_cached_token(Some(credential_path), Some(env_name)) {
+        Some(entry) => (true, Some(entry.expires_at)),
+        None => (false, None),
+    }
+}
+
+pub fn app_for_env(env_name: &str, project_id: &str) -> &'static str {
+    let pid = project_id.to_lowercase();
+    let name = env_name.to_lowercase();
+    if pid == "yobuzo-dev"
+        || pid.contains("dev")
+        || name.contains("driver")
+        || name.contains("plus")
+        || name.contains("dev")
+    {
+        "yobuzo-dev"
+    } else {
+        "yobuzo-app"
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FcmTemplate {
+    pub id: String,
+    pub app: String,
+    pub app_label: String,
+    pub kind: String,
+    pub name: String,
+    pub key_hint: String,
+    pub desc: String,
+    pub payload: Value,
+}
+
+fn tpl(
+    id: &str,
+    app: &str,
+    app_label: &str,
+    kind: &str,
+    name: &str,
+    key_hint: &str,
+    desc: &str,
+    payload: Value,
+) -> FcmTemplate {
+    FcmTemplate {
+        id: id.to_string(),
+        app: app.to_string(),
+        app_label: app_label.to_string(),
+        kind: kind.to_string(),
+        name: name.to_string(),
+        key_hint: key_hint.to_string(),
+        desc: desc.to_string(),
+        payload,
+    }
+}
+
+pub fn all_templates() -> Vec<FcmTemplate> {
+    vec![
+        // ── 预约 App (yobuzo-app) ──
+        tpl(
+            "user-reserve",
+            "yobuzo-app",
+            "预约 App",
+            "popup",
+            "1. 预约/订单状态通知",
+            "data.reserve_id",
+            "检测到 reserve_id != null 时自动更新预约 ID 并跳转至「预约详情页」。",
+            json!({
+                "message": {
+                    "token": "$deviceToken",
+                    "notification": {
+                        "title": "よぶぞーからのお知らせ",
+                        "body": "予約状況が更新されました"
+                    },
+                    "data": {
+                        "reserve_id": "123456"
+                    },
+                    "apns": {
+                        "headers": {
+                            "apns-priority": "5"
+                        }
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "user-grant-stamp",
+            "yobuzo-app",
+            "预约 App",
+            "popup",
+            "2. 印花（Stamp）发放通知",
+            "grantStampNotification",
+            "检测到 notificationType == grantStampNotification 时跳转至「印花页」。",
+            json!({
+                "message": {
+                    "token": "$deviceToken",
+                    "notification": {
+                        "title": "前月ご利用分スタンプをお届けしました",
+                        "body": "楽天ポイントギフトと交換できる「よぶぞースタンプ」をお届けしました。詳細はこちら"
+                    },
+                    "data": {
+                        "notificationType": "grantStampNotification"
+                    },
+                    "apns": {
+                        "headers": {
+                            "apns-priority": "5"
+                        }
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "user-article",
+            "yobuzo-app",
+            "预约 App",
+            "popup",
+            "3. 公告/文章通知 (article)",
+            "notificationType=article",
+            "附带 articleName 与 articleUrl；当前 App 版本点击后因 reserve_id == null 回到首页。",
+            json!({
+                "message": {
+                    "token": "$deviceToken",
+                    "notification": {
+                        "title": "お知らせがあります",
+                        "body": "【テスト】プッシュ通知動作確認"
+                    },
+                    "data": {
+                        "notificationType": "article",
+                        "articleName": "【テスト】プッシュ通知動作確認",
+                        "articleUrl": "https://yobuzo.jp/news/1380/"
+                    },
+                    "apns": {
+                        "headers": {
+                            "apns-priority": "5"
+                        }
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "user-plain",
+            "yobuzo-app",
+            "预约 App",
+            "popup",
+            "4. 普通纯提醒通知",
+            "无 data",
+            "不传 data（或无 reserve_id / 特殊 notificationType），点击仅回首页。",
+            json!({
+                "message": {
+                    "token": "$deviceToken",
+                    "notification": {
+                        "title": "お知らせ",
+                        "body": "キャンペーン実施中です"
+                    },
+                    "apns": {
+                        "headers": {
+                            "apns-priority": "5"
+                        }
+                    }
+                }
+            }),
+        ),
+        // ── 司机端 App (yobuzo-plus / yobuzo-dev) · 带弹窗 ──
+        tpl(
+            "driver-auth-code",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "popup",
+            "1. 登录验证码 (appSendAuthCode)",
+            "driverPhone + authCode",
+            "带弹窗通知，向司机端下发登录验证码。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "notification": {
+                        "title": "よぶぞー",
+                        "body": "認証コードを送ります。"
+                    },
+                    "data": {
+                        "driverPhone": "09012345678",
+                        "authCode": "123456"
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-push-order",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "popup",
+            "2. 指定司机派单 (pushOrder)",
+            "action=push-order",
+            "支持自定义铃声（APNS aiff / Android channel_id）；静默模式可移除 notification/apns/android。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "notification": {
+                        "title": "よぶぞー",
+                        "body": "新しい予約が入りました"
+                    },
+                    "data": {
+                        "action": "push-order",
+                        "click_action": "FLUTTER_NOTIFICATION_CLICK",
+                        "orderId": "10001",
+                        "channelId": "order_sound_1"
+                    },
+                    "apns": {
+                        "payload": {
+                            "aps": {
+                                "sound": "sound/order_sound_1.aiff"
+                            }
+                        }
+                    },
+                    "android": {
+                        "notification": {
+                            "channel_id": "order_sound_1"
+                        }
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-share-order",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "popup",
+            "3. 共享订单推送 (pushOrderToSharedDriver)",
+            "action=push-share-order",
+            "共享/分享订单推送，含 newShareOrderReceived 与自定义铃声。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "notification": {
+                        "title": "よぶぞー",
+                        "body": "共有予約が入りました"
+                    },
+                    "data": {
+                        "action": "push-share-order",
+                        "click_action": "FLUTTER_NOTIFICATION_CLICK",
+                        "notificationType": "newShareOrderReceived",
+                        "orderId": "10002",
+                        "channelId": "order_sound_1"
+                    },
+                    "apns": {
+                        "payload": {
+                            "aps": {
+                                "sound": "sound/order_sound_1.aiff"
+                            }
+                        }
+                    },
+                    "android": {
+                        "notification": {
+                            "channel_id": "order_sound_1"
+                        }
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-cancel-by-id",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "popup",
+            "4. 接单后用户取消 (cancelOrderByDriverId)",
+            "action=cancel-order-by-driverId",
+            "接单后用户取消订单，附带 driverId / orderId / cancelReason / driverStatus。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "notification": {
+                        "title": "よぶぞー",
+                        "body": "現在の注文はキャンセルされました"
+                    },
+                    "data": {
+                        "action": "cancel-order-by-driverId",
+                        "click_action": "FLUTTER_NOTIFICATION_CLICK",
+                        "driverId": "2001",
+                        "orderId": "10001",
+                        "cancelReason": "ユーザー都合によるキャンセル",
+                        "driverStatus": "1"
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-article",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "popup",
+            "5. 运营/文章公告 (pushArticleToDrivers)",
+            "notificationType=article",
+            "向司机端推送运营后台或文章公告。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "notification": {
+                        "title": "お知らせがあります",
+                        "body": "【テスト】ドライバー向けお知らせ"
+                    },
+                    "data": {
+                        "notificationType": "article",
+                        "articleName": "【テスト】ドライバー向けお知らせ",
+                        "articleUrl": "https://example.com/article"
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-manual-match",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "popup",
+            "6. 手动配车 (adminMatchOrderDriver)",
+            "action=admin_match_order_driver",
+            "手动配车推送（注：FirebasePushProxy 中当前已注释停用）。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "notification": {
+                        "title": "よぶぞー",
+                        "body": "新しい予約があります"
+                    },
+                    "data": {
+                        "action": "admin_match_order_driver",
+                        "click_action": "FLUTTER_NOTIFICATION_CLICK",
+                        "orderId": "10003"
+                    }
+                }
+            }),
+        ),
+        // ── 司机端 App (yobuzo-plus / yobuzo-dev) · 静默数据消息 ──
+        tpl(
+            "driver-silent-cancel",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "silent",
+            "7. 订单取消·静默 (cancelOrder)",
+            "action=cancel-order",
+            "静默数据消息（仅 data，无 notification，不弹窗）。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "data": {
+                        "action": "cancel-order",
+                        "orderId": "10001"
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-silent-booked",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "silent",
+            "8. 已被他人预定·静默 (appBookedOrder)",
+            "action=booked-order",
+            "静默数据消息：通知所有司机该订单已被其他司机预定。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "data": {
+                        "action": "booked-order",
+                        "orderId": "10001"
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-silent-cancel-appoint",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "silent",
+            "9. 司机取消预约成功·静默 (appUpdateAppointOrderDriver)",
+            "action=cancel-appoint-order",
+            "静默数据消息：司机取消预约订单成功通知。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "data": {
+                        "action": "cancel-appoint-order",
+                        "driverId": "2001",
+                        "orderId": "10001",
+                        "orderStatus": "CANCEL"
+                    }
+                }
+            }),
+        ),
+        tpl(
+            "driver-silent-web-update",
+            "yobuzo-dev",
+            "司机端 Plus",
+            "silent",
+            "10. Web 更新订单状态·静默 (webUpdateOrder)",
+            "action=user-order-confirm/cancel",
+            "静默数据消息：action 可为 user-order-confirm 或 user-order-cancel。",
+            json!({
+                "message": {
+                    "token": "$driverDeviceToken",
+                    "data": {
+                        "action": "user-order-confirm",
+                        "driverId": "2001",
+                        "orderId": "10001"
+                    }
+                }
+            }),
+        ),
+    ]
+}
+
+pub fn templates_for_app(app: &str) -> Vec<FcmTemplate> {
+    all_templates()
+        .into_iter()
+        .filter(|t| t.app == app)
+        .collect()
+}
+
+pub fn find_template(template_id: &str) -> Option<FcmTemplate> {
+    let target = template_id.trim();
+    all_templates().into_iter().find(|t| t.id == target)
 }

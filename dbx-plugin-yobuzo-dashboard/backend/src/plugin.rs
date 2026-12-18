@@ -32,6 +32,10 @@ impl DashboardPlugin {
             .and_then(Value::as_str)
             .and_then(|id| self.scopes.get(id))
     }
+
+    pub fn scope_by_id(&self, id: &str) -> Option<ConnectionScope> {
+        self.scopes.get(id)
+    }
 }
 
 fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, PluginError> {
@@ -324,7 +328,30 @@ impl PluginHandler for DashboardPlugin {
             "dashboard/firebase/token" => {
                 let cred_path = require_str(&params, "credentialPath")?;
                 let env_name = params.get("envName").and_then(Value::as_str);
-                Ok(firebase::fetch_access_token(cred_path, env_name))
+                let res = firebase::fetch_access_token(cred_path, env_name);
+                if res.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                    let token = res
+                        .get("accessToken")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let project_id = res
+                        .get("projectId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let expires_at = res
+                        .get("expiresAt")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let resolved_env = env_name.unwrap_or(project_id);
+                    firebase::save_cached_token(
+                        resolved_env,
+                        cred_path,
+                        project_id,
+                        token,
+                        expires_at,
+                    );
+                }
+                Ok(res)
             }
             "dashboard/firebase/send" => {
                 let cred_path = params
@@ -379,6 +406,8 @@ impl PluginHandler for DashboardPlugin {
                 self.proxies.stop(proxy_port, &self.tunnels)?;
                 Ok(json!({ "stopped": true, "proxyPort": proxy_port }))
             }
+            "mcp/tools" => Ok(crate::mcp::mcp_tools()),
+            "mcp/call" => Ok(crate::mcp::mcp_call(self, &params)),
             _ => Err(PluginError::method_not_found(method)),
         }
     }

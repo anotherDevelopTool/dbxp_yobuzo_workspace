@@ -164,6 +164,34 @@
           "order": 45
         }
       ]
+    },
+    {
+      "type": "mcp",
+      "id": "io.dbx.yobuzo-dashboard.mcp",
+      "description": "Expose Firebase Messaging environments, notification templates, and FCM v1 send tools to AI assistants.",
+      "ai_tools": true,
+      "external_tools": true,
+      "toolsets": [
+        {
+          "id": "firebase",
+          "title": "Firebase Messaging (FCM)",
+          "description": "Inspect Firebase environments, notification templates, and send FCM v1 messages."
+        }
+      ],
+      "tools": {
+        "list_firebase_envs": {
+          "access": "read",
+          "toolset": "firebase"
+        },
+        "list_firebase_templates": {
+          "access": "read",
+          "toolset": "firebase"
+        },
+        "send_fcm_message": {
+          "access": "write",
+          "toolset": "firebase"
+        }
+      }
     }
   ],
   "localizations": {
