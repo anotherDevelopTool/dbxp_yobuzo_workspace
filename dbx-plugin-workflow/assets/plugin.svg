@@ -1,13 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
   <defs>
-    <linearGradient id="yobuzoGreen" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#059669"/>
+    <linearGradient id="wfBg" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="55%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="wfLine" x1="6" y1="12" x2="18" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cffafe"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="20" height="20" rx="5" fill="url(#yobuzoGreen)"/>
-  <rect x="5.5" y="5.5" width="5.5" height="5.5" rx="1.2" fill="#ecfdf5"/>
-  <rect x="13" y="5.5" width="5.5" height="3.5" rx="1.2" fill="#a7f3d0"/>
-  <rect x="13" y="11" width="5.5" height="7.5" rx="1.2" fill="#ecfdf5"/>
-  <rect x="5.5" y="13" width="5.5" height="5.5" rx="1.2" fill="#a7f3d0"/>
+  <rect x="2" y="2" width="20" height="20" rx="5.5" fill="url(#wfBg)"/>
+  <!-- Branching Bezier workflow edges -->
+  <path
+    d="M8.5 12 C11.5 12, 11 7.2, 14.3 7.2 M8.5 12 C11.5 12, 11 16.8, 14.3 16.8"
+    stroke="url(#wfLine)"
+    stroke-width="1.75"
+    stroke-linecap="round"
+  />
+  <!-- Trigger / Start node -->
+  <rect x="4.5" y="9.5" width="5" height="5" rx="1.6" fill="#ffffff"/>
+  <circle cx="7" cy="12" r="1" fill="#4f46e5"/>
+  <!-- Top branch node -->
+  <rect x="14.2" y="5" width="5" height="4.4" rx="1.4" fill="#ecfeff"/>
+  <!-- Bottom branch node -->
+  <rect x="14.2" y="14.6" width="5" height="4.4" rx="1.4" fill="#a5f3fc"/>
 </svg>

@@ -192,6 +192,11 @@ impl WorkflowStore {
                 started_at INTEGER,
                 updated_at INTEGER NOT NULL,
                 UNIQUE(run_id, node_id)
+            );
+            CREATE TABLE IF NOT EXISTS plugin_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
             );",
         )
         .map_err(|e| format!("初始化表结构失败: {e}"))?;
@@ -680,5 +685,49 @@ impl WorkflowStore {
             "definitionSnapshot": snapshot,
             "steps": steps,
         })))
+    }
+
+    pub fn delete_run(&self, run_id: &str) -> Result<(), String> {
+        let _guard = self.mu.lock().unwrap();
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM workflow_step_logs WHERE run_id = ?1", params![run_id])
+            .map_err(|e| format!("删除运行步骤日志失败: {e}"))?;
+        conn.execute("DELETE FROM workflow_runs WHERE run_id = ?1", params![run_id])
+            .map_err(|e| format!("删除运行记录失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let _guard = self.mu.lock().unwrap();
+        let conn = self.connect()?;
+        conn.query_row(
+            "SELECT value FROM plugin_settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("读取配置失败: {e}"))
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<(), String> {
+        let _guard = self.mu.lock().unwrap();
+        let conn = self.connect()?;
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO plugin_settings (key, value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, now],
+        )
+        .map_err(|e| format!("保存配置失败: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_setting(&self, key: &str) -> Result<(), String> {
+        let _guard = self.mu.lock().unwrap();
+        let conn = self.connect()?;
+        conn.execute("DELETE FROM plugin_settings WHERE key = ?1", params![key])
+            .map_err(|e| format!("删除配置失败: {e}"))?;
+        Ok(())
     }
 }

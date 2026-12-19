@@ -166,6 +166,29 @@
           "label": "打开工作流中心"
         }
       }
+    },
+    "ja": {
+      "name": "DBX ワークフローオーケストレーター",
+      "description": "DBX MCP ツールとヒューマン確認ノードを視覚的にドラッグ＆ドロップで編成し、AI 実行フローと履歴をリアルタイム表示します。",
+      "contributions": {
+        "io.dbx.workflow.conn": {
+          "label": "Workflow ワークフローセンター",
+          "description": "AI にワークフロー定義を公開し、DBX 上で実行フローと履歴をリアルタイム確認します。",
+          "fields": {
+            "display_name": { "label": "接続名" }
+          }
+        },
+        "io.dbx.workflow.workbench": {
+          "label": "ワークフロー編集・監視",
+          "description": "ワークフローを視覚的に設計し、AI 実行状態と履歴をリアルタイム監視します。"
+        },
+        "io.dbx.workflow.open": {
+          "label": "ワークフローセンターを開く"
+        },
+        "io.dbx.workflow.ctx-open": {
+          "label": "ワークフローセンターを開く"
+        }
+      }
     }
   }
 }

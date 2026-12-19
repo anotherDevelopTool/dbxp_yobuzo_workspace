@@ -1,5 +1,6 @@
 <script>
   import { untrack } from "svelte";
+  import { t } from "../i18n.svelte.js";
 
   let {
     workflowName = "",
@@ -40,7 +41,7 @@
   <form class="rim-card" onclick={(e) => e.stopPropagation()} onsubmit={submit}>
     <header class="rim-head">
       <div>
-        <div class="rim-title">本地执行工作流</div>
+        <div class="rim-title">{t("rimTitle")}</div>
         <div class="rim-sub">{workflowName}</div>
       </div>
       <button type="button" class="rim-close" onclick={onClose}>×</button>
@@ -48,7 +49,7 @@
 
     <div class="rim-body">
       {#if fields.length === 0}
-        <div class="rim-empty">该工作流未定义入参，点击下方按钮即可直接启动本地执行。</div>
+        <div class="rim-empty">{t("rimEmpty")}</div>
       {:else}
         {#each fields as [key, meta]}
           <label class="rim-field">
@@ -67,8 +68,8 @@
     </div>
 
     <footer class="rim-foot">
-      <button type="button" class="btn" onclick={onClose}>取消</button>
-      <button type="button" class="btn primary" onclick={submit}>▶ 立即启动</button>
+      <button type="button" class="btn" onclick={onClose}>{t("rimCancel")}</button>
+      <button type="button" class="btn primary" onclick={submit}>{t("rimStart")}</button>
     </footer>
   </form>
 </div>

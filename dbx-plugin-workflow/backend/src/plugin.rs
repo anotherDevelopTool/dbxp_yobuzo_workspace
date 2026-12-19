@@ -115,6 +115,42 @@ impl PluginHandler for WorkflowPlugin {
                     .map_err(to_err)?;
                 Ok(json!({ "terminated": true, "runId": run_id }))
             }
+            "workflow/runs/delete" => {
+                let run_id = require_str(&params, "runId")?;
+                self.store.delete_run(run_id).map_err(to_err)?;
+                Ok(json!({ "deleted": true, "runId": run_id }))
+            }
+            "workflow/settings/get" => {
+                let (current, is_custom) = mcp::resolve_agent_guidelines(&self.store);
+                Ok(json!({
+                    "agentExecutionGuidelines": current,
+                    "defaultAgentExecutionGuidelines": mcp::AGENT_EXECUTION_GUIDELINES,
+                    "isCustom": is_custom
+                }))
+            }
+            "workflow/settings/save" => {
+                let reset = params.get("reset").and_then(Value::as_bool).unwrap_or(false);
+                let text = params
+                    .get("agentExecutionGuidelines")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                if reset || text.is_empty() {
+                    self.store
+                        .delete_setting(mcp::AGENT_GUIDELINES_SETTING_KEY)
+                        .map_err(to_err)?;
+                } else {
+                    self.store
+                        .set_setting(mcp::AGENT_GUIDELINES_SETTING_KEY, text)
+                        .map_err(to_err)?;
+                }
+                let (current, is_custom) = mcp::resolve_agent_guidelines(&self.store);
+                Ok(json!({
+                    "agentExecutionGuidelines": current,
+                    "defaultAgentExecutionGuidelines": mcp::AGENT_EXECUTION_GUIDELINES,
+                    "isCustom": is_custom
+                }))
+            }
             "workflow/run/local" => {
                 let wf_id = require_str(&params, "workflowId")?;
                 let inputs = params.get("inputs").cloned().unwrap_or_else(|| json!({}));

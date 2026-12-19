@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use crate::db::WorkflowStore;
 use crate::discovery;
 
+pub const AGENT_GUIDELINES_SETTING_KEY: &str = "agent_execution_guidelines";
+
 pub const AGENT_EXECUTION_GUIDELINES: &str = "\
 【DBX Workflow AI 执行与交互规范】\n\
 1. 回写 DBX 保障（强制）：\n\
@@ -15,6 +17,13 @@ pub const AGENT_EXECUTION_GUIDELINES: &str = "\
      * 参数填写/修改：提供清晰的结构化输入框或表单。\n\
      * 复杂场景（如多候选列表勾选、推送内容预览与字段微调）：必要时使用 generative_ui 渲染交互式 HTML 组件供用户确认。\n\
      * 降级原则：若当前客户端不支持选项卡或 generative_ui，再降级为清晰的编号选项与结构化文本。";
+
+pub fn resolve_agent_guidelines(store: &WorkflowStore) -> (String, bool) {
+    match store.get_setting(AGENT_GUIDELINES_SETTING_KEY) {
+        Ok(Some(custom)) if !custom.trim().is_empty() => (custom, true),
+        _ => (AGENT_EXECUTION_GUIDELINES.to_string(), false),
+    }
+}
 
 pub fn mcp_tools() -> Value {
     json!({
@@ -214,7 +223,7 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
                     { "type": "mcp_tool", "description": "调用 DBX 或插件 MCP 工具，需指定 tool 字段与 config 参数" }
                 ],
                 "mcpTools": tools,
-                "agentInstructions": AGENT_EXECUTION_GUIDELINES
+                "agentInstructions": resolve_agent_guidelines(store).0
             }))
         }
         "save_workflow" => {
@@ -276,7 +285,7 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
                         .collect();
                     ok(json!({
                         "workflows": items,
-                        "agentInstructions": AGENT_EXECUTION_GUIDELINES
+                        "agentInstructions": resolve_agent_guidelines(store).0
                     }))
                 }
                 Err(e) => err(e),
@@ -293,6 +302,7 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
             };
             match store.get_workflow(wf_id) {
                 Ok(Some(wf)) if wf.published => {
+                    let (guidelines, _) = resolve_agent_guidelines(store);
                     let custom_prompt = wf
                         .definition
                         .get("agentPrompt")
@@ -302,11 +312,11 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
                     let combined_hint = match custom_prompt {
                         Some(p) => format!(
                             "请按拓扑顺序执行工作流：1) 检查写回工具（start_workflow_run/report_workflow_step/finish_workflow_run）是否可用，若未公开或不可用须立即告知用户；2) 跳过 disabled=true 节点（可上报 skipped），每步前后调用 report_workflow_step；3) if/switch 按条件分支，human_confirm 先上报 waiting_confirm 并优先使用选项卡、输入框或 generative_ui 与用户确认；4) 完成后调用 finish_workflow_run。\n\n{}\n\n【本工作流附加指令】\n{}",
-                            AGENT_EXECUTION_GUIDELINES, p
+                            guidelines, p
                         ),
                         None => format!(
                             "请按拓扑顺序执行工作流：1) 检查写回工具（start_workflow_run/report_workflow_step/finish_workflow_run）是否可用，若未公开或不可用须立即告知用户；2) 跳过 disabled=true 节点（可上报 skipped），每步前后调用 report_workflow_step；3) if/switch 按条件分支，human_confirm 先上报 waiting_confirm 并优先使用选项卡、输入框或 generative_ui 与用户确认；4) 完成后调用 finish_workflow_run。\n\n{}",
-                            AGENT_EXECUTION_GUIDELINES
+                            guidelines
                         ),
                     };
                     ok(json!({
@@ -316,7 +326,7 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
                         "version": wf.version,
                         "definition": wf.definition,
                         "agentPrompt": custom_prompt,
-                        "agentInstructions": AGENT_EXECUTION_GUIDELINES,
+                        "agentInstructions": guidelines,
                         "executionHint": combined_hint
                     }))
                 }

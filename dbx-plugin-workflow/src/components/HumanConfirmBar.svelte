@@ -1,4 +1,6 @@
 <script>
+  import { t } from "../i18n.svelte.js";
+
   let {
     step,
     busy = false,
@@ -15,7 +17,7 @@
     }
   });
 
-  let prompt = $derived(parsed?.prompt || "请确认是否继续执行？");
+  let prompt = $derived(parsed?.prompt || t("hcDefaultPrompt"));
   let options = $derived(
     Array.isArray(parsed?.options) && parsed.options.length > 0
       ? parsed.options
@@ -26,13 +28,13 @@
 
 <div class="hc-banner">
   <div class="hc-head">
-    <div class="hc-badge">⏸ 等待人工介入确认 · {step.nodeId}</div>
+    <div class="hc-badge">{t("hcBadge", { id: step.nodeId })}</div>
   </div>
   <div class="hc-prompt">{prompt}</div>
 
   {#if contextPreview}
     <details class="hc-ctx">
-      <summary>查看上游上下文数据</summary>
+      <summary>{t("hcContextPreview")}</summary>
       <pre>{JSON.stringify(contextPreview, null, 2)}</pre>
     </details>
   {/if}
@@ -41,7 +43,7 @@
     <input
       class="hc-note"
       type="text"
-      placeholder="可选：填写确认备注..."
+      placeholder={t("hcNotePlaceholder")}
       bind:value={note}
       disabled={busy}
     />

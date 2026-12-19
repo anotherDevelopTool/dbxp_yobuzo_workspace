@@ -14,6 +14,8 @@
   import RunInputModal from "./components/RunInputModal.svelte";
   import HumanConfirmBar from "./components/HumanConfirmBar.svelte";
   import FlowViewportSync from "./components/FlowViewportSync.svelte";
+  import GlobalPromptModal from "./components/GlobalPromptModal.svelte";
+  import { syncHostLocale, t } from "./i18n.svelte.js";
 
   const nodeTypes = { workflow: WorkflowNode };
 
@@ -22,15 +24,34 @@
   let pendingSource = $state(null); // { nodeId, sourceHandle, nodeLabel }
   let detailNodeId = $state("");
   let runModalOpen = $state(false);
+  let globalPromptModalOpen = $state(false);
   let confirmBusy = $state(false);
+  let wfDrawerOpen = $state(true);
+  let runsDrawerOpen = $state(true);
+  let wfSearch = $state("");
+  let pendingDeleteWfId = $state("");
+  let pendingDeleteRunId = $state("");
 
   let workflows = $state([]);
+  let filteredWorkflows = $derived(
+    workflows.filter((w) => {
+      const q = wfSearch.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        (w.name || "").toLowerCase().includes(q) ||
+        (w.id || "").toLowerCase().includes(q) ||
+        (w.description || "").toLowerCase().includes(q)
+      );
+    }),
+  );
   let activeWorkflowId = $state("");
   let wfName = $state("");
   let wfDesc = $state("");
   let wfPublished = $state(true);
   let wfInputSchemaText = $state("{}");
   let wfAgentPrompt = $state("");
+  let globalAgentGuidelines = $state("");
+  let globalGuidelinesIsCustom = $state(false);
 
   let availableTools = $state([]);
 
@@ -47,6 +68,7 @@
 
   let toast = $state(null);
   let pollTimer = 0;
+  let stopLocaleSync = () => {};
   let editorFitKey = $state(0);
   let runsFitKey = $state(0);
 
@@ -255,14 +277,17 @@
 
   async function refreshAll() {
     try {
-      const [wfRes, toolRes, runRes] = await Promise.all([
+      const [wfRes, toolRes, runRes, settingsRes] = await Promise.all([
         invoke("workflow/list"),
         invoke("workflow/tools/available"),
         invoke("workflow/runs/list", { limit: 50 }),
+        invoke("workflow/settings/get"),
       ]);
       workflows = wfRes.workflows || [];
       availableTools = toolRes.tools || [];
       runs = runRes.runs || [];
+      globalAgentGuidelines = settingsRes?.agentExecutionGuidelines || "";
+      globalGuidelinesIsCustom = Boolean(settingsRes?.isCustom);
 
       if (!activeWorkflowId && workflows.length > 0) {
         loadWorkflowIntoEditor(workflows[0]);
@@ -313,7 +338,7 @@
 
   function createNewWorkflow() {
     activeWorkflowId = "";
-    wfName = "新建工作流";
+    wfName = t("newWfTitle");
     wfDesc = "";
     wfPublished = true;
     wfInputSchemaText = "{}";
@@ -448,14 +473,14 @@
 
   async function saveCurrentWorkflow() {
     if (!wfName.trim()) {
-      showToast("请填写工作流名称", "error");
+      showToast(t("toastNeedWfName"), "error");
       return false;
     }
     let inputSchema = {};
     try {
       inputSchema = JSON.parse(wfInputSchemaText || "{}");
     } catch {
-      showToast("入参 Schema 不是合法 JSON", "error");
+      showToast(t("toastInvalidSchema"), "error");
       return false;
     }
 
@@ -491,7 +516,7 @@
       });
       const saved = res.workflow;
       activeWorkflowId = saved.id;
-      showToast(`已保存「${saved.name}」(v${saved.version})`, "ok");
+      showToast(t("toastSavedWf", { name: saved.name, version: saved.version }), "ok");
       await refreshAll();
       return true;
     } catch (e) {
@@ -500,23 +525,42 @@
     }
   }
 
+  async function saveGlobalGuidelines(nextText) {
+    try {
+      const res = await invoke("workflow/settings/save", {
+        agentExecutionGuidelines: nextText ?? globalAgentGuidelines,
+      });
+      globalAgentGuidelines = res?.agentExecutionGuidelines || "";
+      globalGuidelinesIsCustom = Boolean(res?.isCustom);
+      showToast(t("toastSavedGlobal"), "ok");
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    }
+  }
+
+  async function resetGlobalGuidelines() {
+    try {
+      const res = await invoke("workflow/settings/save", { reset: true });
+      globalAgentGuidelines = res?.agentExecutionGuidelines || "";
+      globalGuidelinesIsCustom = Boolean(res?.isCustom);
+      showToast(t("toastResetGlobal"), "ok");
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    }
+  }
+
   async function copyAiExecutionPrompt() {
-    const wfLabel = activeWorkflowId ? `${wfName || "未命名工作流"} (workflowId: ${activeWorkflowId})` : (wfName || "当前工作流");
-    const extra = wfAgentPrompt.trim() ? `\n\n【本工作流附加指令】\n${wfAgentPrompt.trim()}` : "";
-    const text = `请帮我执行 DBX 工作流「${wfLabel}」。\n\n` +
-      `【DBX Workflow AI 执行与交互规范】\n` +
-      `1. 回写 DBX 保障（强制）：\n` +
-      `   - 执行前先调用 get_workflow_definition 获取最新定义，并检查当前 MCP 是否已公开 start_workflow_run、report_workflow_step、finish_workflow_run（修改工作流时需 save_workflow）。\n` +
-      `   - 正常情况下，启动时调用 start_workflow_run，每个节点执行前后调用 report_workflow_step 实时同步状态与摘要，结束时调用 finish_workflow_run。\n` +
-      `   - 如果因 MCP 未公开写回工具或权限受限等原因无法回写 DBX，必须在第一时间明确告知用户「无法回写 DBX 及原因」，征得同意后再继续。\n` +
-      `2. 友好交互规范（强制）：\n` +
-      `   - 收集入参、human_confirm 人工确认或让用户从列表选择时，最大限度使用友好交互方式：优先使用选项卡/选择卡片、结构化输入框；遇到多候选勾选或通知预览微调等复杂场景，必要时使用 generative_ui 渲染交互界面向用户确认（不支持时再降级为结构化文本）。` +
-      extra;
+    const wfLabel = activeWorkflowId ? `${wfName || t("unsavedWf")} (workflowId: ${activeWorkflowId})` : (wfName || t("unsavedWf"));
+    const extra = wfAgentPrompt.trim() ? `\n\n【Workflow Prompt】\n${wfAgentPrompt.trim()}` : "";
+    const baseGuidelines = globalAgentGuidelines.trim()
+      ? `\n\n${globalAgentGuidelines.trim()}`
+      : "";
+    const text = `Please execute DBX workflow "${wfLabel}".\nCall get_workflow_definition first and follow the guidelines below.${baseGuidelines}${extra}`;
     try {
       await navigator.clipboard.writeText(text);
-      showToast("已复制 AI 执行提示词到剪贴板", "ok");
+      showToast(t("toastCopiedPrompt"), "ok");
     } catch {
-      showToast("复制失败，请检查剪贴板权限", "error");
+      showToast(t("toastCopyFailed"), "error");
     }
   }
 
@@ -524,10 +568,65 @@
     if (!activeRunId) return;
     try {
       await invoke("workflow/runs/terminate", { runId: activeRunId });
-      showToast("已终止运行实例", "ok");
+      showToast(t("toastTerminated"), "ok");
       await pollActiveRuns();
     } catch (e) {
       showToast(String(e?.message || e), "error");
+    }
+  }
+
+  async function deleteWorkflowItem(wf, e) {
+    e?.stopPropagation();
+    if (pendingDeleteWfId !== wf.id) {
+      pendingDeleteWfId = wf.id;
+      setTimeout(() => {
+        if (pendingDeleteWfId === wf.id) pendingDeleteWfId = "";
+      }, 3000);
+      return;
+    }
+    pendingDeleteWfId = "";
+    try {
+      await invoke("workflow/delete", { id: wf.id });
+      workflows = workflows.filter((w) => w.id !== wf.id);
+      if (activeWorkflowId === wf.id) {
+        if (workflows.length > 0) {
+          loadWorkflowIntoEditor(workflows[0]);
+        } else {
+          createNewWorkflow();
+        }
+      }
+      showToast(t("toastDeletedWf", { name: wf.name }), "ok");
+    } catch (err) {
+      showToast(t("toastDeleteFailed", { err: String(err?.message || err) }), "error");
+    }
+  }
+
+  async function deleteRunItem(r, e) {
+    e?.stopPropagation();
+    if (pendingDeleteRunId !== r.runId) {
+      pendingDeleteRunId = r.runId;
+      setTimeout(() => {
+        if (pendingDeleteRunId === r.runId) pendingDeleteRunId = "";
+      }, 3000);
+      return;
+    }
+    pendingDeleteRunId = "";
+    try {
+      await invoke("workflow/runs/delete", { runId: r.runId });
+      runs = runs.filter((item) => item.runId !== r.runId);
+      if (activeRunId === r.runId) {
+        activeRunId = "";
+        activeRunDetail = null;
+        runNodes = [];
+        runEdges = [];
+        selectedRunNodeId = "";
+        if (runs.length > 0) {
+          await selectRun(runs[0].runId);
+        }
+      }
+      showToast(t("toastDeletedRun", { id: r.runId }), "ok");
+    } catch (err) {
+      showToast(t("toastDeleteFailed", { err: String(err?.message || err) }), "error");
     }
   }
 
@@ -535,7 +634,7 @@
     runModalOpen = false;
     const savedOk = await saveCurrentWorkflow();
     if (!savedOk || !activeWorkflowId) return;
-    showToast("正在启动本地工作流...", "ok");
+    showToast(t("toastStartingRun"), "ok");
     try {
       const res = await invoke("workflow/run/local", {
         workflowId: activeWorkflowId,
@@ -548,11 +647,11 @@
       }
       if (rid) {
         await selectRun(rid);
-        showToast(`已启动本地执行：${rid}`, "ok");
+        showToast(t("toastStartedRun", { id: rid }), "ok");
       }
       await pollActiveRuns();
     } catch (e) {
-      showToast(`启动失败：${String(e?.message || e)}`, "error");
+      showToast(t("toastStartFailed", { err: String(e?.message || e) }), "error");
     }
   }
 
@@ -566,7 +665,7 @@
         choice,
         note: note || undefined,
       });
-      showToast(`已提交确认：${choice}`, "ok");
+      showToast(t("toastConfirmed", { choice }), "ok");
       await pollActiveRuns();
     } catch (e) {
       showToast(String(e?.message || e), "error");
@@ -597,56 +696,119 @@
   );
 
   onMount(() => {
+    stopLocaleSync = syncHostLocale();
     refreshAll();
     pollTimer = setInterval(pollActiveRuns, 1000);
   });
 
   onDestroy(() => {
+    stopLocaleSync();
     clearInterval(pollTimer);
   });
 </script>
 
 <div class="shell">
   <header class="topbar">
-    <div class="tabs">
-      <button class:active={mode === "editor"} onclick={() => (mode = "editor")}>工作流编排</button>
-      <button class:active={mode === "runs"} onclick={() => { mode = "runs"; pollActiveRuns(); }}>
-        运行监控与历史
-        {#if runs.some((r) => r.status === "running")}
-          <span class="live-badge">运行中</span>
-        {/if}
-      </button>
+    <div class="topbar-left">
+      <div class="tabs">
+        <button class:active={mode === "editor"} onclick={() => { mode = "editor"; wfDrawerOpen = true; }} title={t("tabEditor")}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M6 9v3a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9"/><path d="M12 13v2"/></svg>
+          <span>{t("tabEditor")}</span>
+        </button>
+        <button class:active={mode === "runs"} onclick={() => { mode = "runs"; runsDrawerOpen = true; pollActiveRuns(); }} title={t("tabRuns")}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>{t("tabRuns")}</span>
+          {#if runs.some((r) => r.status === "running")}
+            <span class="live-badge">{t("liveRunning")}</span>
+          {/if}
+        </button>
+      </div>
+      {#if mode === "editor" && wfName}
+        <div class="wf-title-pill" title={activeWorkflowId || t("unsavedWf")}>
+          <span class="wf-dot" class:pub={wfPublished}></span>
+          <span class="wf-title-text">{wfName}</span>
+        </div>
+      {/if}
     </div>
 
     {#if mode === "editor"}
       <div class="toolbar-actions">
-        <select
-          value={activeWorkflowId}
-          onchange={(e) => {
-            const wf = workflows.find((w) => w.id === e.currentTarget.value);
-            if (wf) loadWorkflowIntoEditor(wf);
-          }}
-        >
-          {#each workflows as wf}
-            <option value={wf.id}>{wf.name} (v{wf.version})</option>
-          {/each}
-        </select>
-        <button class="btn" onclick={createNewWorkflow}>+ 新建</button>
-        <button class="btn" onclick={() => { pendingSource = null; rightPanel = rightPanel === "picker" ? "none" : "picker"; }}>+ 添加节点</button>
-        <button class="btn" onclick={() => (rightPanel = rightPanel === "workflow" ? "none" : "workflow")}>工作流设置</button>
-        <button class="btn" onclick={copyAiExecutionPrompt}>复制 AI 提示词</button>
-        <label class="chk">
-          <input type="checkbox" bind:checked={wfPublished} />
-          公开给 MCP
-        </label>
-        <button class="btn primary" onclick={saveCurrentWorkflow}>保存</button>
-        <button class="btn run-btn" onclick={() => (runModalOpen = true)}>▶ 执行工作流</button>
+        <div class="tool-group">
+          <button class="icon-btn tone-new" onclick={createNewWorkflow} data-tip={t("newWfTip")} aria-label={t("newWfTip")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+          </button>
+          <button
+            class="icon-btn tone-node"
+            class:active={rightPanel === "picker"}
+            onclick={() => { pendingSource = null; rightPanel = rightPanel === "picker" ? "none" : "picker"; }}
+            data-tip={t("addNodeTip")}
+            aria-label={t("addNodeTip")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="12" height="12" rx="3"/><path d="M19 14v6"/><path d="M16 17h6"/></svg>
+          </button>
+        </div>
+
+        <span class="tool-divider"></span>
+
+        <div class="tool-group">
+          <button
+            class="icon-btn tone-settings"
+            class:active={rightPanel === "workflow"}
+            onclick={() => (rightPanel = rightPanel === "workflow" ? "none" : "workflow")}
+            data-tip={t("wfSettingsTip")}
+            aria-label={t("wfSettingsTip")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--wf-card)"/><circle cx="15" cy="12" r="2" fill="var(--wf-card)"/><circle cx="10" cy="18" r="2" fill="var(--wf-card)"/></svg>
+          </button>
+          <button
+            class="icon-btn tone-ai"
+            class:active={globalPromptModalOpen}
+            onclick={() => (globalPromptModalOpen = true)}
+            data-tip={t("globalPromptTip")}
+            aria-label={t("globalPromptTip")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            {#if globalGuidelinesIsCustom}
+              <span class="mcp-dot"></span>
+            {/if}
+          </button>
+          <button class="icon-btn tone-ai" onclick={copyAiExecutionPrompt} data-tip={t("copyPromptTip")} aria-label={t("copyPromptTip")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+          </button>
+          <button
+            class="icon-btn"
+            class:active-mcp={wfPublished}
+            onclick={() => (wfPublished = !wfPublished)}
+            data-tip={wfPublished ? t("mcpOnTip") : t("mcpOffTip")}
+            aria-label={wfPublished ? t("mcpOnTip") : t("mcpOffTip")}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            {#if wfPublished}
+              <span class="mcp-dot"></span>
+            {/if}
+          </button>
+        </div>
+
+        <span class="tool-divider"></span>
+
+        <div class="tool-group">
+          <button class="icon-btn primary" onclick={saveCurrentWorkflow} data-tip={t("saveWfTip")} aria-label={t("saveWfTip")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+          </button>
+          <button class="icon-btn run-btn" onclick={() => (runModalOpen = true)} data-tip={t("runWfTip")} aria-label={t("runWfTip")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          </button>
+        </div>
       </div>
     {:else}
       <div class="toolbar-actions">
-        <button class="btn" onclick={pollActiveRuns}>刷新记录</button>
+        <button class="icon-btn tone-new" onclick={pollActiveRuns} data-tip={t("refreshRunsTip")} aria-label={t("refreshRunsTip")}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+        </button>
         {#if activeRunDetail?.run?.status === "running"}
-          <button class="btn danger" onclick={terminateActiveRun}>终止运行</button>
+          <button class="icon-btn danger" onclick={terminateActiveRun} data-tip={t("stopRunTip")} aria-label={t("stopRunTip")}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
         {/if}
       </div>
     {/if}
@@ -671,6 +833,7 @@
             selectedNodeId = "";
             pendingSource = null;
             rightPanel = "none";
+            wfDrawerOpen = false;
           }}
         >
           <Background />
@@ -678,6 +841,80 @@
           <MiniMap />
           <FlowViewportSync fitKey={editorFitKey} nodeCount={nodes.length} />
         </SvelteFlow>
+
+        <aside class="left-drawer" class:collapsed={!wfDrawerOpen} aria-label={t("wfListTitle", { count: workflows.length })}>
+          <div class="left-drawer-head">
+            <span class="left-drawer-title">{t("wfListTitle", { count: workflows.length })}</span>
+            <button
+              class="icon-btn sm"
+              onclick={() => (wfDrawerOpen = false)}
+              title={t("collapseWfList")}
+              aria-label={t("collapseWfList")}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+          </div>
+          <input
+            class="left-search"
+            type="text"
+            placeholder={t("searchWfPlaceholder")}
+            bind:value={wfSearch}
+          />
+          <div class="left-list">
+            {#each filteredWorkflows as wf}
+              <div
+                class="wf-card"
+                class:selected={wf.id === activeWorkflowId}
+                role="button"
+                tabindex="0"
+                onclick={() => loadWorkflowIntoEditor(wf)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loadWorkflowIntoEditor(wf); } }}
+              >
+                <div class="wf-card-top">
+                  <span class="wf-card-name">{wf.name}</span>
+                  <div class="wf-card-right">
+                    <span class="wf-ver">v{wf.version}</span>
+                    <button
+                      type="button"
+                      class="card-del-btn"
+                      class:armed={pendingDeleteWfId === wf.id}
+                      onclick={(e) => deleteWorkflowItem(wf, e)}
+                      title={pendingDeleteWfId === wf.id ? t("deleteWfConfirmTitle") : t("deleteWfTitle")}
+                      aria-label={t("deleteWfTitle")}
+                    >
+                      {#if pendingDeleteWfId === wf.id}
+                        {t("deleteConfirm")}
+                      {:else}
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                      {/if}
+                    </button>
+                  </div>
+                </div>
+                {#if wf.description}
+                  <div class="wf-card-desc">{wf.description}</div>
+                {/if}
+                <div class="wf-card-meta">
+                  <span class="wf-tag" class:pub={wf.published}>{wf.published ? t("tagMcp") : t("tagPrivate")}</span>
+                  <span class="wf-id">{wf.id}</span>
+                </div>
+              </div>
+            {:else}
+              <div class="muted" style="padding: 8px 4px;">{t("emptyWfList")}</div>
+            {/each}
+          </div>
+        </aside>
+
+        {#if !wfDrawerOpen}
+          <button
+            class="left-grabber"
+            onclick={() => (wfDrawerOpen = true)}
+            title={t("expandWfList")}
+            aria-label={t("expandWfList")}
+          >
+            <span class="grabber-dots">⋮</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        {/if}
 
         {#if rightPanel !== "none"}
           <aside class="floating-drawer" role="complementary">
@@ -840,30 +1077,30 @@
             {/if}
           {:else}
             <div class="insp-head">
-              <strong>工作流设置</strong>
+              <strong>{t("wfSettingsTitle")}</strong>
               <button class="close-btn" onclick={() => (rightPanel = "none")}>×</button>
             </div>
             <label class="field">
-              <span>工作流名称</span>
+              <span>{t("wfNameLabel")}</span>
               <input type="text" bind:value={wfName} />
             </label>
             <label class="field">
-              <span>描述</span>
+              <span>{t("wfDescLabel")}</span>
               <textarea rows="3" bind:value={wfDesc}></textarea>
             </label>
             <label class="field">
-              <span>入参 Schema (JSON)</span>
+              <span>{t("wfSchemaLabel")}</span>
               <textarea rows="6" class="mono" bind:value={wfInputSchemaText}></textarea>
             </label>
             <label class="field">
-              <span>AI 执行附加 Prompt（可选）</span>
+              <span>{t("wfAgentPromptLabel")}</span>
               <textarea
-                rows="4"
-                placeholder="例如：选择用户与模板时使用 generative_ui 卡片预览，确认后再发送。"
+                rows="3"
+                placeholder={t("wfAgentPromptPlaceholder")}
                 bind:value={wfAgentPrompt}
               ></textarea>
             </label>
-            <button class="btn" onclick={copyAiExecutionPrompt}>复制完整 AI 执行提示词</button>
+            <button class="btn" onclick={copyAiExecutionPrompt}>{t("copyFullPromptBtn")}</button>
           {/if}
           </aside>
         {/if}
@@ -871,25 +1108,6 @@
     </div>
   {:else}
     <div class="runs-layout">
-      <aside class="sidebar">
-        <div class="section-title">运行与历史记录 ({runs.length})</div>
-        <div class="tool-groups">
-          {#each runs as r}
-            <button
-              class="run-item"
-              class:selected={r.runId === activeRunId}
-              onclick={() => selectRun(r.runId)}
-            >
-              <div class="run-top">
-                <span class="run-name">{r.workflowName}</span>
-                <span class="run-status {r.status}">{r.status}</span>
-              </div>
-              <div class="run-sub">{r.runId} · {new Date(r.startedAt).toLocaleString()}</div>
-            </button>
-          {/each}
-        </div>
-      </aside>
-
       <main class="canvas-wrap">
         <SvelteFlow
           nodes={runNodes}
@@ -900,11 +1118,75 @@
           nodesDraggable={false}
           nodesConnectable={false}
           onnodeclick={({ node }) => (selectedRunNodeId = node.id)}
+          onpaneclick={() => (runsDrawerOpen = false)}
         >
           <Background />
           <Controls />
           <FlowViewportSync fitKey={runsFitKey} nodeCount={runNodes.length} />
         </SvelteFlow>
+
+        <aside class="left-drawer" class:collapsed={!runsDrawerOpen} aria-label={t("runsListTitle", { count: runs.length })}>
+          <div class="left-drawer-head">
+            <span class="left-drawer-title">{t("runsListTitle", { count: runs.length })}</span>
+            <button
+              class="icon-btn sm"
+              onclick={() => (runsDrawerOpen = false)}
+              title={t("collapseRunsList")}
+              aria-label={t("collapseRunsList")}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+          </div>
+          <div class="left-list">
+            {#each runs as r}
+              <div
+                class="run-item"
+                class:selected={r.runId === activeRunId}
+                role="button"
+                tabindex="0"
+                onclick={() => selectRun(r.runId)}
+                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectRun(r.runId); } }}
+              >
+                <div class="run-top">
+                  <span class="run-name">{r.workflowName}</span>
+                  <div class="wf-card-right">
+                    <span class="run-status {r.status}">{r.status}</span>
+                    <button
+                      type="button"
+                      class="card-del-btn"
+                      class:armed={pendingDeleteRunId === r.runId}
+                      onclick={(e) => deleteRunItem(r, e)}
+                      title={pendingDeleteRunId === r.runId ? t("deleteWfConfirmTitle") : t("deleteRunTitle")}
+                      aria-label={t("deleteRunTitle")}
+                    >
+                      {#if pendingDeleteRunId === r.runId}
+                        {t("deleteConfirm")}
+                      {:else}
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+                      {/if}
+                    </button>
+                  </div>
+                </div>
+                <div class="run-sub">{r.runId} · {new Date(r.startedAt).toLocaleString()}</div>
+              </div>
+            {:else}
+              <div class="muted" style="padding: 8px 4px;">{t("emptyRunsList")}</div>
+            {/each}
+          </div>
+        </aside>
+
+        {#if !runsDrawerOpen}
+          <button
+            class="left-grabber"
+            onclick={() => (runsDrawerOpen = true)}
+            title={t("expandRunsList")}
+            aria-label={t("expandRunsList")}
+          >
+            <span class="grabber-dots">⋮</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        {/if}
+
         {#if waitingConfirmStep}
           <HumanConfirmBar
             step={waitingConfirmStep}
@@ -916,36 +1198,36 @@
 
       <aside class="right-drawer">
         {#if activeRunDetail}
-          <div class="insp-head"><strong>运行详情</strong></div>
+          <div class="insp-head"><strong>{t("runDetailTitle")}</strong></div>
           <div class="meta-box">
-            <div><strong>Run ID：</strong><code>{activeRunDetail.run.runId}</code></div>
-            <div><strong>状态：</strong>{activeRunDetail.run.status}</div>
+            <div><strong>{t("runIdLabel")}</strong><code>{activeRunDetail.run.runId}</code></div>
+            <div><strong>{t("statusLabel")}</strong>{activeRunDetail.run.status}</div>
             {#if activeRunDetail.run.summary}
-              <div><strong>总结：</strong>{activeRunDetail.run.summary}</div>
+              <div><strong>{t("summaryLabel")}</strong>{activeRunDetail.run.summary}</div>
             {/if}
           </div>
           {#if selectedRunStep}
-            <div class="insp-head" style="margin-top: 10px;"><strong>节点：{selectedRunStep.nodeId}</strong></div>
+            <div class="insp-head" style="margin-top: 10px;"><strong>{t("nodeLabel", { id: selectedRunStep.nodeId })}</strong></div>
             <div class="meta-box">
-              <div><strong>状态：</strong>{selectedRunStep.status}</div>
+              <div><strong>{t("statusLabel")}</strong>{selectedRunStep.status}</div>
               {#if selectedRunStep.inputSummary}
-                <div class="io-label">入参：</div>
+                <div class="io-label">{t("inputLabel")}</div>
                 <pre class="io-pre">{selectedRunStep.inputSummary}</pre>
               {/if}
               {#if selectedRunStep.outputSummary}
-                <div class="io-label">出参：</div>
+                <div class="io-label">{t("outputLabel")}</div>
                 <pre class="io-pre">{selectedRunStep.outputSummary}</pre>
               {/if}
               {#if selectedRunStep.errorMessage}
-                <div class="io-label err">错误：</div>
+                <div class="io-label err">{t("errorLabel")}</div>
                 <pre class="io-pre err">{selectedRunStep.errorMessage}</pre>
               {/if}
             </div>
           {:else}
-            <div class="muted" style="margin-top: 12px;">点击画布中的节点查看该步入参/出参日志。</div>
+            <div class="muted" style="margin-top: 12px;">{t("clickNodeHint")}</div>
           {/if}
         {:else}
-          <div class="muted">暂无运行记录。在 Antigravity 中执行工作流后，这里会实时显示执行图。</div>
+          <div class="muted">{t("noRunsHint")}</div>
         {/if}
       </aside>
     </div>
@@ -957,6 +1239,16 @@
       inputSchema={parsedInputSchema}
       onClose={() => (runModalOpen = false)}
       onStart={startLocalExecution}
+    />
+  {/if}
+
+  {#if globalPromptModalOpen}
+    <GlobalPromptModal
+      value={globalAgentGuidelines}
+      isCustom={globalGuidelinesIsCustom}
+      onSave={saveGlobalGuidelines}
+      onReset={resetGlobalGuidelines}
+      onClose={() => (globalPromptModalOpen = false)}
     />
   {/if}
 
@@ -1031,6 +1323,40 @@
     background: var(--wf-topbar);
     gap: 12px;
   }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .wf-title-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--wf-card);
+    border: 1px solid var(--wf-border);
+    font-size: 12px;
+    color: var(--wf-text);
+    max-width: 260px;
+  }
+  .wf-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--wf-muted);
+    flex-shrink: 0;
+  }
+  .wf-dot.pub {
+    background: #10b981;
+  }
+  .wf-title-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
   .tabs {
     display: flex;
     gap: 6px;
@@ -1039,13 +1365,18 @@
     background: transparent;
     color: var(--wf-muted);
     border: 1px solid transparent;
-    padding: 6px 12px;
-    border-radius: 6px;
+    padding: 6px 11px;
+    border-radius: 7px;
     cursor: pointer;
-    font-size: 13px;
+    font-size: 12.5px;
     display: flex;
     align-items: center;
     gap: 6px;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+  .tabs button:hover {
+    color: var(--wf-text);
+    background: var(--wf-card);
   }
   .tabs button.active {
     background: var(--wf-active-tab);
@@ -1064,6 +1395,156 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .tool-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--wf-bg);
+    border: 1px solid var(--wf-border);
+  }
+  .tool-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--wf-border-strong);
+    margin: 0 1px;
+  }
+  .icon-btn {
+    position: relative;
+    width: 31px;
+    height: 31px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--wf-text-muted);
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+  }
+  .icon-btn.sm {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+  }
+  .icon-btn:hover {
+    background: var(--wf-active-tab);
+    color: var(--wf-text);
+    border-color: var(--wf-border-strong);
+  }
+  .icon-btn:active {
+    transform: scale(0.94);
+  }
+  .icon-btn[data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%) translateY(-2px);
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 80;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+  .icon-btn[data-tip]:hover::after {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+    transition-delay: 90ms;
+  }
+  .icon-btn.tone-new {
+    color: #38bdf8;
+  }
+  .icon-btn.tone-new:hover {
+    background: rgba(56, 189, 248, 0.14);
+    border-color: rgba(56, 189, 248, 0.4);
+  }
+  .icon-btn.tone-node {
+    color: #a78bfa;
+  }
+  .icon-btn.tone-node:hover,
+  .icon-btn.tone-node.active {
+    background: rgba(167, 139, 250, 0.16);
+    border-color: rgba(167, 139, 250, 0.5);
+    color: #c4b5fd;
+  }
+  .icon-btn.tone-settings {
+    color: #94a3b8;
+  }
+  .icon-btn.tone-settings:hover,
+  .icon-btn.tone-settings.active {
+    background: rgba(148, 163, 184, 0.16);
+    border-color: rgba(148, 163, 184, 0.45);
+    color: var(--wf-text);
+  }
+  .icon-btn.tone-ai {
+    color: #f59e0b;
+  }
+  .icon-btn.tone-ai:hover {
+    background: rgba(245, 158, 11, 0.15);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+  }
+  .icon-btn.active {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: #3b82f6;
+    color: #60a5fa;
+  }
+  .icon-btn.active-mcp {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.55);
+    color: #10b981;
+  }
+  .mcp-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 0 2px var(--wf-card);
+  }
+  .icon-btn.primary {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+  }
+  .icon-btn.primary:hover {
+    background: #1d4ed8;
+    border-color: #1d4ed8;
+    color: #fff;
+  }
+  .icon-btn.run-btn {
+    background: #059669;
+    border-color: #059669;
+    color: #fff;
+  }
+  .icon-btn.run-btn:hover {
+    background: #047857;
+    border-color: #047857;
+    color: #fff;
+  }
+  .icon-btn.danger {
+    background: #dc2626;
+    border-color: #dc2626;
+    color: #fff;
+  }
+  .icon-btn.danger:hover {
+    background: #b91c1c;
+    border-color: #b91c1c;
+    color: #fff;
   }
   select, input, textarea {
     background: var(--wf-card);
@@ -1166,11 +1647,201 @@
   .runs-layout {
     flex: 1;
     display: grid;
-    grid-template-columns: 250px 1fr 300px;
+    grid-template-columns: 1fr 300px;
     min-height: 0;
   }
-  .sidebar, .right-drawer {
-    border-right: 1px solid var(--wf-border);
+  .left-drawer {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    bottom: 12px;
+    width: 268px;
+    max-width: 82vw;
+    z-index: 35;
+    background: var(--wf-panel);
+    border: 1px solid var(--wf-border-strong);
+    border-radius: 12px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+  }
+  .left-drawer.collapsed {
+    transform: translateX(calc(-100% - 20px));
+    opacity: 0;
+    pointer-events: none;
+  }
+  .left-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .left-drawer-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--wf-text);
+    letter-spacing: 0.02em;
+  }
+  .left-search {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 9px;
+    font-size: 12px;
+    border-radius: 7px;
+  }
+  .left-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 2px;
+  }
+  .wf-card {
+    text-align: left;
+    background: var(--wf-item);
+    border: 1px solid var(--wf-border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: var(--wf-text);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .wf-card:hover {
+    border-color: var(--wf-border-strong);
+    background: var(--wf-active-tab);
+  }
+  .wf-card.selected {
+    border-color: #3b82f6;
+    background: rgba(59, 130, 246, 0.1);
+  }
+  .wf-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .wf-card-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+  .card-del-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--wf-muted);
+    border-radius: 5px;
+    padding: 2px 4px;
+    font-size: 10.5px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.14s ease, color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  }
+  .wf-card:hover .card-del-btn,
+  .run-item:hover .card-del-btn,
+  .card-del-btn.armed {
+    opacity: 1;
+  }
+  .card-del-btn:hover {
+    color: #ef4444;
+    background: rgba(239, 68, 68, 0.12);
+  }
+  .card-del-btn.armed {
+    color: #fff;
+    background: #dc2626;
+    border-color: #dc2626;
+    padding: 2px 6px;
+    font-weight: 600;
+  }
+  .wf-card-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wf-ver {
+    font-size: 10.5px;
+    color: var(--wf-muted);
+    flex-shrink: 0;
+  }
+  .wf-card-desc {
+    font-size: 11px;
+    color: var(--wf-muted);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.35;
+  }
+  .wf-card-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+  }
+  .wf-tag {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--wf-active-tab);
+    color: var(--wf-muted);
+  }
+  .wf-tag.pub {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+  }
+  .wf-id {
+    font-size: 10.5px;
+    color: var(--wf-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .left-grabber {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 36;
+    width: 24px;
+    height: 58px;
+    padding: 0;
+    border: 1px solid var(--wf-border-strong);
+    border-left: none;
+    border-radius: 0 10px 10px 0;
+    background: var(--wf-panel);
+    color: var(--wf-text-muted);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    box-shadow: 4px 0 16px rgba(0, 0, 0, 0.22);
+    transition: width 0.14s ease, background 0.14s ease, color 0.14s ease;
+  }
+  .left-grabber:hover {
+    width: 28px;
+    background: var(--wf-active-tab);
+    color: var(--wf-text);
+  }
+  .grabber-dots {
+    font-size: 11px;
+    line-height: 1;
+    opacity: 0.7;
+  }
+  .right-drawer {
+    border-left: 1px solid var(--wf-border);
     background: var(--wf-panel);
     padding: 12px;
     overflow-y: auto;
@@ -1178,10 +1849,6 @@
     flex-direction: column;
     gap: 10px;
     min-height: 0;
-  }
-  .right-drawer {
-    border-right: none;
-    border-left: 1px solid var(--wf-border);
   }
   .canvas-wrap {
     position: relative;
@@ -1226,6 +1893,11 @@
     flex-direction: column;
     gap: 4px;
     font-size: 12px;
+  }
+  .settings-sep {
+    height: 1px;
+    background: var(--wf-border);
+    margin: 4px 0;
   }
   .field span {
     color: var(--wf-text-muted);
