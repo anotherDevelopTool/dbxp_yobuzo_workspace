@@ -112,6 +112,14 @@
         }
       ],
       "tools": {
+        "list_available_tools": {
+          "access": "read",
+          "toolset": "workflow"
+        },
+        "save_workflow": {
+          "access": "write",
+          "toolset": "workflow"
+        },
         "list_workflows": {
           "access": "read",
           "toolset": "workflow"

@@ -1,13 +1,66 @@
 use serde_json::{json, Value};
 
 use crate::db::WorkflowStore;
+use crate::discovery;
+
+pub const AGENT_EXECUTION_GUIDELINES: &str = "\
+【DBX Workflow AI 执行与交互规范】\n\
+1. 回写 DBX 保障（强制）：\n\
+   - 执行工作流前，必须检查当前 MCP 工具集是否已公开写回工具（start_workflow_run、report_workflow_step、finish_workflow_run；保存/修改工作流时需 save_workflow）。\n\
+   - 正常情况下：开始前调用 start_workflow_run 获取 runId；跳过 disabled=true 节点（上报 skipped）；每个节点执行前后调用 report_workflow_step 实时上报状态与摘要；全部结束后调用 finish_workflow_run。\n\
+   - 异常处理与明确告知：如果因当前 MCP 未公开写回工具（例如仅开放了只读工具）、权限受限或调用报错导致无法回写 DBX，必须在第一时间明确告知用户「无法回写 DBX 及具体原因」，征得用户同意后再决定是否仅在对话中继续执行。\n\
+2. 友好交互规范（强制）：\n\
+   - 收集入参、执行 human_confirm 人工确认、或让用户选择数据/模板/分支时，最大限度使用客户端提供的友好交互组件：\n\
+     * 单选/多选/确认操作：优先使用选项卡/选择卡片（如 ask_question）。\n\
+     * 参数填写/修改：提供清晰的结构化输入框或表单。\n\
+     * 复杂场景（如多候选列表勾选、推送内容预览与字段微调）：必要时使用 generative_ui 渲染交互式 HTML 组件供用户确认。\n\
+     * 降级原则：若当前客户端不支持选项卡或 generative_ui，再降级为清晰的编号选项与结构化文本。";
 
 pub fn mcp_tools() -> Value {
     json!({
         "tools": [
             {
+                "name": "list_available_tools",
+                "description": "获取当前 DBX 环境中可用的节点类型（trigger、if、switch、human_confirm、code、set、http_request、wait、agent_task）、全部 DBX/插件 MCP 工具清单与参数 Schema，以及 AI 编排/回写/交互规范。协助用户生成或执行工作流前应先调用此工具。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            },
+            {
+                "name": "save_workflow",
+                "description": "将生成或修改后的工作流定义写回 DBX（workflows.db）。写回前应先使用选项卡/generative_ui 等友好方式与用户预览确认；若当前 MCP 未公开此工具导致无法写回，Agent 必须明确告知用户。definition 可选包含 agentPrompt（工作流级附加 AI 指令）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workflowId": {
+                            "type": "string",
+                            "description": "可选：更新已有工作流时传入其 ID；不传则新建工作流。"
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "工作流名称。"
+                        },
+                        "description": {
+                            "type": "string",
+                            "description": "工作流说明。"
+                        },
+                        "published": {
+                            "type": "boolean",
+                            "description": "是否公开给 MCP（默认 true）。"
+                        },
+                        "definition": {
+                            "type": "object",
+                            "description": "完整工作流定义对象，包含 inputSchema、agentPrompt?、nodes（含 id/type/label/tool?/config/position?）和 edges（含 id?/source/target/sourceHandle?/label?）。"
+                        }
+                    },
+                    "required": ["name", "definition"]
+                }
+            },
+            {
                 "name": "list_workflows",
-                "description": "列出 DBX 中已公开给 AI 的工作流列表（workflowId、name、description、version、inputSchema）。",
+                "description": "列出 DBX 中已公开给 AI 的工作流列表（workflowId、name、description、version、inputSchema）及回写/交互规范。启动前请检查是否具备 start_workflow_run/report_workflow_step/finish_workflow_run 写回工具，若缺失须告知用户。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -21,7 +74,7 @@ pub fn mcp_tools() -> Value {
             },
             {
                 "name": "get_workflow_definition",
-                "description": "获取指定工作流的完整节点定义（nodes、edges、每个节点绑定的 MCP 工具与参数模板、人工确认节点 prompt 与选项）。",
+                "description": "获取指定工作流的完整节点定义（nodes、edges、每个节点绑定的 MCP 工具与参数模板、人工确认节点 prompt 与选项、工作流附加 agentPrompt 与执行规范）。执行前若发现缺少写回工具，必须告知用户无法回写 DBX。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -145,6 +198,54 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
     }
 
     match tool {
+        "list_available_tools" => {
+            let tools = discovery::discover_available_tools();
+            ok(json!({
+                "builtInNodeTypes": [
+                    { "type": "trigger", "description": "工作流入口触发器" },
+                    { "type": "if", "description": "条件分支，输出端口为 true / false" },
+                    { "type": "switch", "description": "多路分支，输出端口为 config.cases + fallback" },
+                    { "type": "human_confirm", "description": "人工确认节点，配置 config.prompt 与 config.options 分支" },
+                    { "type": "code", "description": "脚本节点，配置 config.language (javascript/python) 与 config.code" },
+                    { "type": "set", "description": "字段映射节点，配置 config.fieldsJson" },
+                    { "type": "http_request", "description": "HTTP 请求节点，配置 method/url/headersJson/bodyText" },
+                    { "type": "wait", "description": "延时等待节点，配置 config.seconds" },
+                    { "type": "agent_task", "description": "AI 推理节点，配置 config.instruction" },
+                    { "type": "mcp_tool", "description": "调用 DBX 或插件 MCP 工具，需指定 tool 字段与 config 参数" }
+                ],
+                "mcpTools": tools,
+                "agentInstructions": AGENT_EXECUTION_GUIDELINES
+            }))
+        }
+        "save_workflow" => {
+            let Some(name) = args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return err("缺少必填参数 name");
+            };
+            let Some(mut def) = args.get("definition").filter(|v| v.is_object()).cloned() else {
+                return err("缺少必填参数 definition（必须是包含 nodes 与 edges 的 JSON 对象）");
+            };
+            if let Err(e) = validate_and_layout(&mut def) {
+                return err(e);
+            }
+            let wf_id = args.get("workflowId").and_then(Value::as_str);
+            let desc = args
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let published = args
+                .get("published")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            match store.save_workflow(wf_id, name, desc, published, def) {
+                Ok(saved) => ok(json!({ "workflow": saved })),
+                Err(e) => err(e),
+            }
+        }
         "list_workflows" => {
             let kw = args
                 .get("keyword")
@@ -173,7 +274,10 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
                             })
                         })
                         .collect();
-                    ok(json!({ "workflows": items }))
+                    ok(json!({
+                        "workflows": items,
+                        "agentInstructions": AGENT_EXECUTION_GUIDELINES
+                    }))
                 }
                 Err(e) => err(e),
             }
@@ -188,14 +292,34 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
                 return err("缺少必填参数 workflowId");
             };
             match store.get_workflow(wf_id) {
-                Ok(Some(wf)) if wf.published => ok(json!({
-                    "workflowId": wf.id,
-                    "name": wf.name,
-                    "description": wf.description,
-                    "version": wf.version,
-                    "definition": wf.definition,
-                    "executionHint": "请先调用 start_workflow_run 获取 runId；每执行一个节点前/后调用 report_workflow_step 上报状态；遇到 human_confirm 节点先上报 waiting_confirm 并在对话向用户确认；全部完成后调用 finish_workflow_run。"
-                })),
+                Ok(Some(wf)) if wf.published => {
+                    let custom_prompt = wf
+                        .definition
+                        .get("agentPrompt")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let combined_hint = match custom_prompt {
+                        Some(p) => format!(
+                            "请按拓扑顺序执行工作流：1) 检查写回工具（start_workflow_run/report_workflow_step/finish_workflow_run）是否可用，若未公开或不可用须立即告知用户；2) 跳过 disabled=true 节点（可上报 skipped），每步前后调用 report_workflow_step；3) if/switch 按条件分支，human_confirm 先上报 waiting_confirm 并优先使用选项卡、输入框或 generative_ui 与用户确认；4) 完成后调用 finish_workflow_run。\n\n{}\n\n【本工作流附加指令】\n{}",
+                            AGENT_EXECUTION_GUIDELINES, p
+                        ),
+                        None => format!(
+                            "请按拓扑顺序执行工作流：1) 检查写回工具（start_workflow_run/report_workflow_step/finish_workflow_run）是否可用，若未公开或不可用须立即告知用户；2) 跳过 disabled=true 节点（可上报 skipped），每步前后调用 report_workflow_step；3) if/switch 按条件分支，human_confirm 先上报 waiting_confirm 并优先使用选项卡、输入框或 generative_ui 与用户确认；4) 完成后调用 finish_workflow_run。\n\n{}",
+                            AGENT_EXECUTION_GUIDELINES
+                        ),
+                    };
+                    ok(json!({
+                        "workflowId": wf.id,
+                        "name": wf.name,
+                        "description": wf.description,
+                        "version": wf.version,
+                        "definition": wf.definition,
+                        "agentPrompt": custom_prompt,
+                        "agentInstructions": AGENT_EXECUTION_GUIDELINES,
+                        "executionHint": combined_hint
+                    }))
+                }
                 Ok(Some(_)) => err(format!("工作流 `{wf_id}` 未公开给 MCP")),
                 Ok(None) => err(format!("未找到工作流 `{wf_id}`")),
                 Err(e) => err(e),
@@ -284,4 +408,115 @@ pub fn mcp_call(store: &WorkflowStore, params: &Value) -> Value {
         }
         _ => err(format!("未知工具: {tool}")),
     }
+}
+
+fn validate_and_layout(def: &mut Value) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let nodes = def
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "definition.nodes 必须是数组".to_string())?;
+    if nodes.is_empty() {
+        return Err("definition.nodes 不能为空".to_string());
+    }
+
+    let mut id_set = HashSet::new();
+    let mut in_deg: HashMap<String, usize> = HashMap::new();
+    for n in nodes {
+        let id = n
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "存在缺少 id 的节点".to_string())?
+            .to_string();
+        if !id_set.insert(id.clone()) {
+            return Err(format!("存在重复节点 ID: {id}"));
+        }
+        in_deg.insert(id, 0);
+    }
+
+    let edges = def
+        .get("edges")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    for e in &edges {
+        let src = e
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let dst = e
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !id_set.contains(&src) || !id_set.contains(&dst) {
+            return Err(format!("连线引用了不存在的节点: {src} -> {dst}"));
+        }
+        adj.entry(src).or_default().push(dst.clone());
+        if let Some(d) = in_deg.get_mut(&dst) {
+            *d += 1;
+        }
+    }
+
+    // Topological depth for auto-layout when position is absent
+    let mut depth: HashMap<String, usize> = id_set.iter().map(|id| (id.clone(), 0)).collect();
+    let mut q: VecDeque<String> = in_deg
+        .iter()
+        .filter(|(_, &d)| d == 0)
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut visited = 0usize;
+    while let Some(cur) = q.pop_front() {
+        visited += 1;
+        let cur_d = depth[&cur];
+        if let Some(nexts) = adj.get(&cur) {
+            for nxt in nexts {
+                let entry = depth.entry(nxt.clone()).or_insert(0);
+                if cur_d + 1 > *entry {
+                    *entry = cur_d + 1;
+                }
+                if let Some(d) = in_deg.get_mut(nxt) {
+                    *d = d.saturating_sub(1);
+                    if *d == 0 {
+                        q.push_back(nxt.clone());
+                    }
+                }
+            }
+        }
+    }
+    if visited < id_set.len() {
+        return Err("工作流存在环路，请保持为有向无环图 (DAG)".to_string());
+    }
+
+    let mut col_counts: HashMap<usize, usize> = HashMap::new();
+    if let Some(nodes_mut) = def.get_mut("nodes").and_then(Value::as_array_mut) {
+        for n in nodes_mut {
+            let has_pos = n
+                .get("position")
+                .and_then(|p| p.get("x").and(p.get("y")))
+                .is_some();
+            if !has_pos {
+                let id = n.get("id").and_then(Value::as_str).unwrap_or("");
+                let col = *depth.get(id).unwrap_or(&0);
+                let row = *col_counts.get(&col).unwrap_or(&0);
+                col_counts.insert(col, row + 1);
+                if let Some(obj) = n.as_object_mut() {
+                    obj.insert(
+                        "position".to_string(),
+                        json!({ "x": 80 + col * 260, "y": 80 + row * 170 }),
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
 }

@@ -1,19 +1,23 @@
+use std::sync::Arc;
+
 use dbx_plugin_sdk::{PluginEmitter, PluginError, PluginHandler, RequestContext};
 use serde_json::{json, Value};
 
 use crate::db::WorkflowStore;
 use crate::discovery;
 use crate::mcp;
+use crate::runner::{ConfirmDecision, LocalRunner};
 
 pub struct WorkflowPlugin {
-    store: WorkflowStore,
+    store: Arc<WorkflowStore>,
+    runner: LocalRunner,
 }
 
 impl WorkflowPlugin {
     pub fn new() -> Result<Self, String> {
-        Ok(Self {
-            store: WorkflowStore::open()?,
-        })
+        let store = Arc::new(WorkflowStore::open()?);
+        let runner = LocalRunner::new(Arc::clone(&store));
+        Ok(Self { store, runner })
     }
 }
 
@@ -110,6 +114,26 @@ impl PluginHandler for WorkflowPlugin {
                     .finish_run(run_id, "cancelled", Some("用户在 DBX 工作台手动终止"))
                     .map_err(to_err)?;
                 Ok(json!({ "terminated": true, "runId": run_id }))
+            }
+            "workflow/run/local" => {
+                let wf_id = require_str(&params, "workflowId")?;
+                let inputs = params.get("inputs").cloned().unwrap_or_else(|| json!({}));
+                self.runner.start_local_run(wf_id, inputs).map_err(to_err)
+            }
+            "workflow/runs/confirm" => {
+                let run_id = require_str(&params, "runId")?;
+                let node_id = require_str(&params, "nodeId")?;
+                let choice = require_str(&params, "choice")?.to_string();
+                let note = params
+                    .get("note")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                self.runner
+                    .submit_confirm(run_id, node_id, ConfirmDecision { choice, note })
+                    .map_err(to_err)?;
+                Ok(json!({ "confirmed": true, "runId": run_id, "nodeId": node_id }))
             }
             "mcp/tools" => Ok(mcp::mcp_tools()),
             "mcp/call" => Ok(mcp::mcp_call(&self.store, &params)),

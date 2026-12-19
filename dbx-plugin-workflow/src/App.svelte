@@ -8,19 +8,31 @@
   } from "@xyflow/svelte";
   import "@xyflow/svelte/dist/style.css";
   import WorkflowNode from "./components/WorkflowNode.svelte";
+  import NodePicker from "./components/NodePicker.svelte";
+  import NodeDetailModal from "./components/NodeDetailModal.svelte";
+  import CodeEditor from "./components/CodeEditor.svelte";
+  import RunInputModal from "./components/RunInputModal.svelte";
+  import HumanConfirmBar from "./components/HumanConfirmBar.svelte";
+  import FlowViewportSync from "./components/FlowViewportSync.svelte";
 
   const nodeTypes = { workflow: WorkflowNode };
 
   let mode = $state("editor"); // "editor" | "runs"
+  let rightPanel = $state("none"); // "none" | "picker" | "inspector" | "workflow"
+  let pendingSource = $state(null); // { nodeId, sourceHandle, nodeLabel }
+  let detailNodeId = $state("");
+  let runModalOpen = $state(false);
+  let confirmBusy = $state(false);
+
   let workflows = $state([]);
   let activeWorkflowId = $state("");
   let wfName = $state("");
   let wfDesc = $state("");
   let wfPublished = $state(true);
   let wfInputSchemaText = $state("{}");
+  let wfAgentPrompt = $state("");
 
   let availableTools = $state([]);
-  let toolSearch = $state("");
 
   let nodes = $state([]);
   let edges = $state([]);
@@ -35,6 +47,8 @@
 
   let toast = $state(null);
   let pollTimer = 0;
+  let editorFitKey = $state(0);
+  let runsFitKey = $state(0);
 
   async function invoke(method, params = {}) {
     const plain = JSON.parse(JSON.stringify(params ?? {}));
@@ -48,7 +62,126 @@
     }, 3200);
   }
 
-  function toFlowNodes(rawNodes = [], stepMap = {}) {
+  function computeConnectedMap(edgeList = []) {
+    const map = {};
+    for (const e of edgeList) {
+      if (!map[e.source]) map[e.source] = [];
+      map[e.source].push(e.sourceHandle || "default");
+    }
+    return map;
+  }
+
+  function openPickerFromPort(sourceNodeId, sourceHandle = null) {
+    const src = nodes.find((n) => n.id === sourceNodeId);
+    pendingSource = {
+      nodeId: sourceNodeId,
+      sourceHandle,
+      nodeLabel: src?.data?.label || sourceNodeId,
+    };
+    rightPanel = "picker";
+  }
+
+  function toggleDisableNode(nodeId) {
+    nodes = nodes.map((n) =>
+      n.id === nodeId
+        ? { ...n, data: { ...n.data, disabled: !n.data.disabled } }
+        : n,
+    );
+  }
+
+  function deleteNodeById(nodeId) {
+    nodes = nodes.filter((n) => n.id !== nodeId);
+    edges = edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+    if (selectedNodeId === nodeId) {
+      selectedNodeId = "";
+      if (rightPanel === "inspector") rightPanel = "none";
+    }
+    syncConnectedHandles();
+  }
+
+  function inspectNodeById(nodeId) {
+    selectedNodeId = nodeId;
+    pendingSource = null;
+    rightPanel = "inspector";
+  }
+
+  function openNodeDetail(nodeId) {
+    selectedNodeId = nodeId;
+    detailNodeId = nodeId;
+  }
+
+  function duplicateNodeById(nodeId) {
+    const src = nodes.find((n) => n.id === nodeId);
+    if (!src) return;
+    const id = `n${Date.now().toString(36).slice(-4)}`;
+    const copy = {
+      id,
+      type: "workflow",
+      position: { x: src.position.x + 40, y: src.position.y + 40 },
+      data: {
+        ...JSON.parse(JSON.stringify(src.data)),
+        label: `${src.data.label} (Copy)`,
+        connectedHandles: [],
+        onAddFromPort: openPickerFromPort,
+        onToggleDisable: toggleDisableNode,
+        onDeleteNode: deleteNodeById,
+        onInspectNode: inspectNodeById,
+        onOpenDetail: openNodeDetail,
+        onDuplicateNode: duplicateNodeById,
+        onTidyLayout: tidyLayout,
+      },
+    };
+    nodes = [...nodes, copy];
+    selectedNodeId = id;
+  }
+
+  function tidyLayout() {
+    const depthMap = {};
+    const inDeg = {};
+    for (const n of nodes) {
+      depthMap[n.id] = 0;
+      inDeg[n.id] = 0;
+    }
+    for (const e of edges) {
+      if (inDeg[e.target] !== undefined) inDeg[e.target] += 1;
+    }
+    const queue = nodes.filter((n) => inDeg[n.id] === 0).map((n) => n.id);
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      for (const e of edges) {
+        if (e.source === cur) {
+          depthMap[e.target] = Math.max(depthMap[e.target] || 0, (depthMap[cur] || 0) + 1);
+          inDeg[e.target] -= 1;
+          if (inDeg[e.target] <= 0) queue.push(e.target);
+        }
+      }
+    }
+    const colCounts = {};
+    nodes = nodes.map((n) => {
+      const col = depthMap[n.id] || 0;
+      const row = colCounts[col] || 0;
+      colCounts[col] = row + 1;
+      return {
+        ...n,
+        position: { x: 80 + col * 260, y: 80 + row * 170 },
+      };
+    });
+    showToast("已自动整理画布布局", "ok");
+  }
+
+  function syncConnectedHandles() {
+    const connMap = computeConnectedMap(edges);
+    nodes = nodes.map((n) => ({
+      ...n,
+      data: {
+        ...n.data,
+        connectedHandles: connMap[n.id] || [],
+      },
+    }));
+  }
+
+  function toFlowNodes(rawNodes = [], edgeList = [], stepMap = {}, editable = true) {
+    const connMap = computeConnectedMap(edgeList);
     return rawNodes.map((n) => {
       const step = stepMap[n.id];
       return {
@@ -59,9 +192,20 @@
           label: n.label || n.id,
           nodeType: n.type || "mcp_tool",
           tool: n.tool || "",
+          disabled: Boolean(n.disabled),
           config: n.config || {},
+          settings: n.settings || {},
+          editable,
+          connectedHandles: connMap[n.id] || [],
           runStatus: step?.status || null,
           durationMs: step?.durationMs ?? null,
+          onAddFromPort: editable ? openPickerFromPort : null,
+          onToggleDisable: editable ? toggleDisableNode : null,
+          onDeleteNode: editable ? deleteNodeById : null,
+          onInspectNode: editable ? inspectNodeById : null,
+          onOpenDetail: editable ? openNodeDetail : null,
+          onDuplicateNode: editable ? duplicateNodeById : null,
+          onTidyLayout: editable ? tidyLayout : null,
         },
       };
     });
@@ -78,7 +222,7 @@
             ? "#ef4444"
             : animated
               ? "#3b82f6"
-              : "#6b7280";
+              : "#94a3b8";
       return {
         id: e.id || `e-${e.source}-${e.target}-${i}`,
         source: e.source,
@@ -99,9 +243,14 @@
     wfPublished = wf.published ?? true;
     const def = wf.definition || {};
     wfInputSchemaText = JSON.stringify(def.inputSchema || {}, null, 2);
-    nodes = toFlowNodes(def.nodes || []);
-    edges = toFlowEdges(def.edges || []);
+    wfAgentPrompt = def.agentPrompt || "";
+    const rawEdges = def.edges || [];
+    nodes = toFlowNodes(def.nodes || [], rawEdges, {}, true);
+    edges = toFlowEdges(rawEdges);
     selectedNodeId = "";
+    pendingSource = null;
+    rightPanel = "none";
+    editorFitKey += 1;
   }
 
   async function refreshAll() {
@@ -127,6 +276,7 @@
   }
 
   async function selectRun(runId) {
+    const changed = activeRunId !== runId;
     activeRunId = runId;
     try {
       const res = await invoke("workflow/runs/get", { runId });
@@ -137,8 +287,12 @@
           stepMap[s.nodeId] = s;
         }
         const snap = activeRunDetail.definitionSnapshot || {};
-        runNodes = toFlowNodes(snap.nodes || [], stepMap);
-        runEdges = toFlowEdges(snap.edges || [], stepMap);
+        const rawEdges = snap.edges || [];
+        runNodes = toFlowNodes(snap.nodes || [], rawEdges, stepMap, false);
+        runEdges = toFlowEdges(rawEdges, stepMap);
+        if (changed) {
+          runsFitKey += 1;
+        }
       }
     } catch (e) {
       showToast(String(e?.message || e), "error");
@@ -163,62 +317,117 @@
     wfDesc = "";
     wfPublished = true;
     wfInputSchemaText = "{}";
-    nodes = [];
+    wfAgentPrompt = "";
+    const initNodes = [
+      {
+        id: "n1",
+        type: "trigger",
+        label: "Manual Trigger",
+        position: { x: 100, y: 140 },
+        config: {},
+      },
+    ];
+    nodes = toFlowNodes(initNodes, [], {}, true);
     edges = [];
+    editorFitKey += 1;
     selectedNodeId = "";
+    pendingSource = null;
+    rightPanel = "workflow";
     mode = "editor";
   }
 
-  function addNode(nodeType, toolObj = null, pos = null) {
+  function defaultConfigFor(nodeType) {
+    switch (nodeType) {
+      case "human_confirm":
+        return { prompt: "请确认是否继续执行下一步操作？", options: ["确认发送", "取消"] };
+      case "if":
+      case "condition":
+        return { expression: "{{n1.value}} != null" };
+      case "switch":
+        return { expression: "{{inputs.envName}}", cases: ["yobuzo-app", "yobuzo-plus"] };
+      case "wait":
+        return { seconds: 5 };
+      case "code":
+        return { language: "javascript", code: "// 处理上游输出并返回新字段\nreturn { ...items };" };
+      case "set":
+        return { fieldsJson: "{\n  \"key\": \"value\"\n}" };
+      case "http_request":
+        return { method: "POST", url: "https://example.com/api", headersJson: "{}", bodyText: "{}" };
+      case "agent_task":
+        return { instruction: "" };
+      default:
+        return {};
+    }
+  }
+
+  function addNodeFromPicker(nodeType, toolObj = null, defaultLabel = "") {
     const id = `n${Date.now().toString(36).slice(-4)}`;
-    const position = pos || {
-      x: 120 + (nodes.length % 4) * 220,
-      y: 80 + Math.floor(nodes.length / 4) * 130,
+    let position = {
+      x: 120 + (nodes.length % 4) * 240,
+      y: 100 + Math.floor(nodes.length / 4) * 150,
     };
-    const config =
-      nodeType === "human_confirm"
-        ? { prompt: "请确认是否继续执行下一步操作？", options: ["确认继续", "取消"] }
-        : nodeType === "condition"
-          ? { expression: "" }
-          : nodeType === "agent_task"
-            ? { instruction: "" }
-            : {};
+
+    const src = pendingSource ? nodes.find((n) => n.id === pendingSource.nodeId) : null;
+    if (src) {
+      const siblingCount = edges.filter((e) => e.source === src.id).length;
+      let yOffset = siblingCount * 130;
+      if (pendingSource.sourceHandle === "false" || pendingSource.sourceHandle === "取消") {
+        yOffset = 120;
+      } else if (pendingSource.sourceHandle === "true" || pendingSource.sourceHandle === "确认发送") {
+        yOffset = -60;
+      }
+      position = {
+        x: src.position.x + 250,
+        y: src.position.y + yOffset,
+      };
+    }
 
     const newNode = {
       id,
       type: "workflow",
       position,
       data: {
-        label: toolObj ? toolObj.name.split("__").pop() : nodeType === "human_confirm" ? "人工确认" : nodeType === "condition" ? "条件分支" : "AI 节点",
+        label: defaultLabel || toolObj?.name?.split("__").pop() || nodeType,
         nodeType,
         tool: toolObj?.name || "",
-        config,
+        disabled: false,
+        config: defaultConfigFor(nodeType),
+        settings: {},
+        editable: true,
+        connectedHandles: [],
         runStatus: null,
         durationMs: null,
+        onAddFromPort: openPickerFromPort,
+        onToggleDisable: toggleDisableNode,
+        onDeleteNode: deleteNodeById,
+        onInspectNode: inspectNodeById,
+        onOpenDetail: openNodeDetail,
+        onDuplicateNode: duplicateNodeById,
+        onTidyLayout: tidyLayout,
       },
     };
+
     nodes = [...nodes, newNode];
-    selectedNodeId = id;
-  }
 
-  function onDragStartTool(e, nodeType, toolObj = null) {
-    e.dataTransfer?.setData("application/dbx-node", JSON.stringify({ nodeType, toolObj }));
-  }
-
-  function onDropCanvas(e) {
-    e.preventDefault();
-    const raw = e.dataTransfer?.getData("application/dbx-node");
-    if (!raw) return;
-    try {
-      const { nodeType, toolObj } = JSON.parse(raw);
-      const rect = e.currentTarget.getBoundingClientRect();
-      addNode(nodeType, toolObj, {
-        x: Math.max(20, e.clientX - rect.left - 90),
-        y: Math.max(20, e.clientY - rect.top - 30),
-      });
-    } catch {
-      // ignore invalid drop
+    if (src) {
+      const edgeId = `e-${src.id}-${id}-${Date.now().toString(36).slice(-3)}`;
+      edges = [
+        ...edges,
+        {
+          id: edgeId,
+          source: src.id,
+          target: id,
+          sourceHandle: pendingSource.sourceHandle || undefined,
+          label: pendingSource.sourceHandle || undefined,
+          style: "stroke: #94a3b8; stroke-width: 2;",
+        },
+      ];
+      syncConnectedHandles();
     }
+
+    pendingSource = null;
+    selectedNodeId = id;
+    rightPanel = "inspector";
   }
 
   function handleConnect(connection) {
@@ -231,40 +440,37 @@
         target: connection.target,
         sourceHandle: connection.sourceHandle || undefined,
         label: connection.sourceHandle || undefined,
-        style: "stroke: #6b7280; stroke-width: 2;",
+        style: "stroke: #94a3b8; stroke-width: 2;",
       },
     ];
-  }
-
-  function deleteSelectedNode() {
-    if (!selectedNodeId) return;
-    nodes = nodes.filter((n) => n.id !== selectedNodeId);
-    edges = edges.filter((e) => e.source !== selectedNodeId && e.target !== selectedNodeId);
-    selectedNodeId = "";
+    syncConnectedHandles();
   }
 
   async function saveCurrentWorkflow() {
     if (!wfName.trim()) {
       showToast("请填写工作流名称", "error");
-      return;
+      return false;
     }
     let inputSchema = {};
     try {
       inputSchema = JSON.parse(wfInputSchemaText || "{}");
     } catch {
       showToast("入参 Schema 不是合法 JSON", "error");
-      return;
+      return false;
     }
 
     const def = {
       inputSchema,
+      agentPrompt: wfAgentPrompt.trim() || undefined,
       nodes: nodes.map((n) => ({
         id: n.id,
         type: n.data.nodeType,
         label: n.data.label,
         tool: n.data.tool || undefined,
+        disabled: Boolean(n.data.disabled) || undefined,
         position: n.position,
         config: n.data.config || {},
+        settings: n.data.settings || undefined,
       })),
       edges: edges.map((e) => ({
         id: e.id,
@@ -287,8 +493,30 @@
       activeWorkflowId = saved.id;
       showToast(`已保存「${saved.name}」(v${saved.version})`, "ok");
       await refreshAll();
+      return true;
     } catch (e) {
       showToast(String(e?.message || e), "error");
+      return false;
+    }
+  }
+
+  async function copyAiExecutionPrompt() {
+    const wfLabel = activeWorkflowId ? `${wfName || "未命名工作流"} (workflowId: ${activeWorkflowId})` : (wfName || "当前工作流");
+    const extra = wfAgentPrompt.trim() ? `\n\n【本工作流附加指令】\n${wfAgentPrompt.trim()}` : "";
+    const text = `请帮我执行 DBX 工作流「${wfLabel}」。\n\n` +
+      `【DBX Workflow AI 执行与交互规范】\n` +
+      `1. 回写 DBX 保障（强制）：\n` +
+      `   - 执行前先调用 get_workflow_definition 获取最新定义，并检查当前 MCP 是否已公开 start_workflow_run、report_workflow_step、finish_workflow_run（修改工作流时需 save_workflow）。\n` +
+      `   - 正常情况下，启动时调用 start_workflow_run，每个节点执行前后调用 report_workflow_step 实时同步状态与摘要，结束时调用 finish_workflow_run。\n` +
+      `   - 如果因 MCP 未公开写回工具或权限受限等原因无法回写 DBX，必须在第一时间明确告知用户「无法回写 DBX 及原因」，征得同意后再继续。\n` +
+      `2. 友好交互规范（强制）：\n` +
+      `   - 收集入参、human_confirm 人工确认或让用户从列表选择时，最大限度使用友好交互方式：优先使用选项卡/选择卡片、结构化输入框；遇到多候选勾选或通知预览微调等复杂场景，必要时使用 generative_ui 渲染交互界面向用户确认（不支持时再降级为结构化文本）。` +
+      extra;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("已复制 AI 执行提示词到剪贴板", "ok");
+    } catch {
+      showToast("复制失败，请检查剪贴板权限", "error");
     }
   }
 
@@ -303,7 +531,59 @@
     }
   }
 
+  async function startLocalExecution(inputs) {
+    runModalOpen = false;
+    const savedOk = await saveCurrentWorkflow();
+    if (!savedOk || !activeWorkflowId) return;
+    showToast("正在启动本地工作流...", "ok");
+    try {
+      const res = await invoke("workflow/run/local", {
+        workflowId: activeWorkflowId,
+        inputs,
+      });
+      const rid = res?.run?.runId;
+      mode = "runs";
+      if (res?.run) {
+        runs = [res.run, ...runs.filter((r) => r.runId !== rid)];
+      }
+      if (rid) {
+        await selectRun(rid);
+        showToast(`已启动本地执行：${rid}`, "ok");
+      }
+      await pollActiveRuns();
+    } catch (e) {
+      showToast(`启动失败：${String(e?.message || e)}`, "error");
+    }
+  }
+
+  async function submitHumanConfirm(nodeId, choice, note) {
+    if (!activeRunId) return;
+    confirmBusy = true;
+    try {
+      await invoke("workflow/runs/confirm", {
+        runId: activeRunId,
+        nodeId,
+        choice,
+        note: note || undefined,
+      });
+      showToast(`已提交确认：${choice}`, "ok");
+      await pollActiveRuns();
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    } finally {
+      confirmBusy = false;
+    }
+  }
+
   let selectedNode = $derived(nodes.find((n) => n.id === selectedNodeId) || null);
+  let detailNode = $derived(nodes.find((n) => n.id === detailNodeId) || null);
+  let parsedInputSchema = $derived.by(() => {
+    try {
+      return JSON.parse(wfInputSchemaText || "{}");
+    } catch {
+      return {};
+    }
+  });
   let selectedToolMeta = $derived(
     selectedNode?.data?.tool
       ? availableTools.find((t) => t.name === selectedNode.data.tool) || null
@@ -312,18 +592,9 @@
   let selectedRunStep = $derived(
     (activeRunDetail?.steps || []).find((s) => s.nodeId === selectedRunNodeId) || null,
   );
-  let groupedTools = $derived.by(() => {
-    const kw = toolSearch.trim().toLowerCase();
-    const groups = {};
-    for (const t of availableTools) {
-      if (kw && !t.name.toLowerCase().includes(kw) && !t.description.toLowerCase().includes(kw)) {
-        continue;
-      }
-      if (!groups[t.category]) groups[t.category] = [];
-      groups[t.category].push(t);
-    }
-    return Object.entries(groups);
-  });
+  let waitingConfirmStep = $derived(
+    (activeRunDetail?.steps || []).find((s) => s.status === "waiting_confirm") || null,
+  );
 
   onMount(() => {
     refreshAll();
@@ -361,11 +632,15 @@
           {/each}
         </select>
         <button class="btn" onclick={createNewWorkflow}>+ 新建</button>
+        <button class="btn" onclick={() => { pendingSource = null; rightPanel = rightPanel === "picker" ? "none" : "picker"; }}>+ 添加节点</button>
+        <button class="btn" onclick={() => (rightPanel = rightPanel === "workflow" ? "none" : "workflow")}>工作流设置</button>
+        <button class="btn" onclick={copyAiExecutionPrompt}>复制 AI 提示词</button>
         <label class="chk">
           <input type="checkbox" bind:checked={wfPublished} />
           公开给 MCP
         </label>
-        <button class="btn primary" onclick={saveCurrentWorkflow}>保存工作流</button>
+        <button class="btn primary" onclick={saveCurrentWorkflow}>保存</button>
+        <button class="btn run-btn" onclick={() => (runModalOpen = true)}>▶ 执行工作流</button>
       </div>
     {:else}
       <div class="toolbar-actions">
@@ -382,43 +657,8 @@
   {/if}
 
   {#if mode === "editor"}
-    <div class="workspace">
-      <aside class="sidebar">
-        <div class="section-title">流程控制节点（拖入画布）</div>
-        <div class="palette-list">
-          <button class="palette-item" draggable="true" ondragstart={(e) => onDragStartTool(e, "human_confirm")} onclick={() => addNode("human_confirm")}>
-            <span class="tag warn">人工</span> 人工确认节点
-          </button>
-          <button class="palette-item" draggable="true" ondragstart={(e) => onDragStartTool(e, "condition")} onclick={() => addNode("condition")}>
-            <span class="tag purple">IF</span> 条件分支节点
-          </button>
-          <button class="palette-item" draggable="true" ondragstart={(e) => onDragStartTool(e, "agent_task")} onclick={() => addNode("agent_task")}>
-            <span class="tag blue">AI</span> AI 推理节点
-          </button>
-        </div>
-
-        <div class="section-title" style="margin-top: 12px;">DBX MCP 工具库</div>
-        <input class="search" type="text" placeholder="搜索 MCP 工具..." bind:value={toolSearch} />
-        <div class="tool-groups">
-          {#each groupedTools as [cat, items]}
-            <div class="cat-label">{cat}</div>
-            {#each items as tool}
-              <button
-                class="palette-item"
-                draggable="true"
-                ondragstart={(e) => onDragStartTool(e, "mcp_tool", tool)}
-                onclick={() => addNode("mcp_tool", tool)}
-                title={tool.description}
-              >
-                <span class="tag" class:write={tool.access !== "read"}>{tool.access}</span>
-                <span class="tname">{tool.name}</span>
-              </button>
-            {/each}
-          {/each}
-        </div>
-      </aside>
-
-      <main class="canvas-wrap" ondragover={(e) => e.preventDefault()} ondrop={onDropCanvas}>
+    <div class="editor-layout">
+      <main class="canvas-wrap">
         <SvelteFlow
           bind:nodes
           bind:edges
@@ -426,100 +666,211 @@
           colorMode="system"
           fitView
           onconnect={handleConnect}
-          onnodeclick={({ node }) => (selectedNodeId = node.id)}
+          onnodeclick={({ node }) => inspectNodeById(node.id)}
+          onpaneclick={() => {
+            selectedNodeId = "";
+            pendingSource = null;
+            rightPanel = "none";
+          }}
         >
           <Background />
           <Controls />
           <MiniMap />
+          <FlowViewportSync fitKey={editorFitKey} nodeCount={nodes.length} />
         </SvelteFlow>
-      </main>
 
-      <aside class="inspector">
-        {#if selectedNode}
-          <div class="insp-head">
-            <strong>节点配置 ({selectedNode.id})</strong>
-            <button class="btn danger sm" onclick={deleteSelectedNode}>删除</button>
-          </div>
-          <label class="field">
-            <span>节点标题</span>
-            <input type="text" bind:value={selectedNode.data.label} />
-          </label>
-
-          {#if selectedNode.data.nodeType === "human_confirm"}
-            <label class="field">
-              <span>确认提示语（支持 {"{{nodeId.field}}"} 变量）</span>
-              <textarea rows="3" bind:value={selectedNode.data.config.prompt}></textarea>
-            </label>
-            <label class="field">
-              <span>分支选项（逗号分隔）</span>
-              <input
-                type="text"
-                value={(selectedNode.data.config.options || []).join(", ")}
-                onchange={(e) => {
-                  selectedNode.data.config.options = e.currentTarget.value
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean);
-                }}
-              />
-            </label>
-          {:else if selectedNode.data.nodeType === "mcp_tool"}
-            <div class="meta-box">
-              <div><strong>MCP 工具：</strong><code>{selectedNode.data.tool}</code></div>
-              {#if selectedToolMeta}
-                <div class="muted">{selectedToolMeta.description}</div>
-              {/if}
+        {#if rightPanel !== "none"}
+          <aside class="floating-drawer" role="complementary">
+          {#if rightPanel === "picker"}
+            <NodePicker
+              {availableTools}
+              {pendingSource}
+              onSelect={addNodeFromPicker}
+              onClose={() => {
+                pendingSource = null;
+                rightPanel = "none";
+              }}
+            />
+          {:else if rightPanel === "inspector" && selectedNode}
+            <div class="insp-head">
+              <strong>节点配置 ({selectedNode.id})</strong>
+              <div class="insp-actions">
+                <button class="btn sm" onclick={() => openNodeDetail(selectedNode.id)}>详细画面</button>
+                <button class="btn danger sm" onclick={() => deleteNodeById(selectedNode.id)}>删除</button>
+                <button class="close-btn" onclick={() => (rightPanel = "none")}>×</button>
+              </div>
             </div>
-            {#if selectedToolMeta?.inputSchema?.properties}
-              {#each Object.entries(selectedToolMeta.inputSchema.properties) as [key, prop]}
-                <label class="field">
-                  <span>{key} <small>({prop.type || "any"})</small></span>
-                  <input
-                    type="text"
-                    placeholder={prop.description || "留空由 AI 自动补全"}
-                    value={selectedNode.data.config[key] ?? ""}
-                    oninput={(e) => {
-                      selectedNode.data.config[key] = e.currentTarget.value;
-                    }}
-                  />
-                </label>
-              {/each}
+
+            <label class="field">
+              <span>节点标题</span>
+              <input type="text" bind:value={selectedNode.data.label} />
+            </label>
+
+            {#if selectedNode.data.nodeType === "human_confirm"}
+              <label class="field">
+                <span>确认提示语（支持 {"{{nodeId.field}}"}）</span>
+                <textarea rows="3" bind:value={selectedNode.data.config.prompt}></textarea>
+              </label>
+              <label class="field">
+                <span>分支选项（逗号分隔）</span>
+                <input
+                  type="text"
+                  value={(selectedNode.data.config.options || []).join(", ")}
+                  onchange={(e) => {
+                    selectedNode.data.config.options = e.currentTarget.value
+                      .split(",")
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                  }}
+                />
+              </label>
+            {:else if selectedNode.data.nodeType === "if" || selectedNode.data.nodeType === "condition"}
+              <label class="field">
+                <span>条件表达式（满足走 true，否则走 false）</span>
+                <textarea rows="3" class="mono" bind:value={selectedNode.data.config.expression}></textarea>
+              </label>
+            {:else if selectedNode.data.nodeType === "switch"}
+              <label class="field">
+                <span>匹配表达式</span>
+                <input type="text" class="mono" bind:value={selectedNode.data.config.expression} />
+              </label>
+              <label class="field">
+                <span>分支 Case（逗号分隔）</span>
+                <input
+                  type="text"
+                  value={(selectedNode.data.config.cases || []).join(", ")}
+                  onchange={(e) => {
+                    selectedNode.data.config.cases = e.currentTarget.value
+                      .split(",")
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                  }}
+                />
+              </label>
+            {:else if selectedNode.data.nodeType === "code"}
+              <label class="field">
+                <span>脚本语言</span>
+                <select bind:value={selectedNode.data.config.language}>
+                  <option value="javascript">JavaScript</option>
+                  <option value="python">Python</option>
+                </select>
+              </label>
+              <div class="field">
+                <span>代码逻辑</span>
+                <CodeEditor
+                  language={selectedNode.data.config.language || "javascript"}
+                  rows={10}
+                  bind:value={selectedNode.data.config.code}
+                />
+              </div>
+            {:else if selectedNode.data.nodeType === "set"}
+              <label class="field">
+                <span>字段映射 (JSON)</span>
+                <textarea rows="6" class="mono" bind:value={selectedNode.data.config.fieldsJson}></textarea>
+              </label>
+            {:else if selectedNode.data.nodeType === "http_request"}
+              <label class="field">
+                <span>请求方法</span>
+                <select bind:value={selectedNode.data.config.method}>
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="DELETE">DELETE</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>URL</span>
+                <input type="text" class="mono" bind:value={selectedNode.data.config.url} />
+              </label>
+              <label class="field">
+                <span>Headers (JSON)</span>
+                <textarea rows="3" class="mono" bind:value={selectedNode.data.config.headersJson}></textarea>
+              </label>
+              <label class="field">
+                <span>Body</span>
+                <textarea rows="4" class="mono" bind:value={selectedNode.data.config.bodyText}></textarea>
+              </label>
+            {:else if selectedNode.data.nodeType === "wait"}
+              <label class="field">
+                <span>等待秒数</span>
+                <input type="number" min="1" bind:value={selectedNode.data.config.seconds} />
+              </label>
+            {:else if selectedNode.data.nodeType === "mcp_tool"}
+              <div class="meta-box">
+                <div><strong>MCP 工具：</strong><code>{selectedNode.data.tool}</code></div>
+                {#if selectedToolMeta}
+                  <div class="muted">{selectedToolMeta.description}</div>
+                {/if}
+              </div>
+              {#if selectedToolMeta?.inputSchema?.properties}
+                {#each Object.entries(selectedToolMeta.inputSchema.properties) as [key, prop]}
+                  {#if key.toLowerCase().includes("sql")}
+                    <div class="field">
+                      <span>{key} <small>({prop.type || "sql"})</small></span>
+                      <CodeEditor
+                        language="sql"
+                        rows={10}
+                        placeholder={prop.description || "SELECT ..."}
+                        value={selectedNode.data.config[key] ?? ""}
+                        oninput={(val) => {
+                          selectedNode.data.config[key] = val;
+                        }}
+                      />
+                    </div>
+                  {:else}
+                    <label class="field">
+                      <span>{key} <small>({prop.type || "any"})</small></span>
+                      <input
+                        type="text"
+                        placeholder={prop.description || "留空由 AI 自动补全"}
+                        value={selectedNode.data.config[key] ?? ""}
+                        oninput={(e) => {
+                          selectedNode.data.config[key] = e.currentTarget.value;
+                        }}
+                      />
+                    </label>
+                  {/if}
+                {/each}
+              {/if}
+            {:else}
+              <label class="field">
+                <span>节点说明 / 指令</span>
+                <textarea rows="4" bind:value={selectedNode.data.config.instruction}></textarea>
+              </label>
             {/if}
           {:else}
+            <div class="insp-head">
+              <strong>工作流设置</strong>
+              <button class="close-btn" onclick={() => (rightPanel = "none")}>×</button>
+            </div>
             <label class="field">
-              <span>AI 执行 / 条件说明</span>
+              <span>工作流名称</span>
+              <input type="text" bind:value={wfName} />
+            </label>
+            <label class="field">
+              <span>描述</span>
+              <textarea rows="3" bind:value={wfDesc}></textarea>
+            </label>
+            <label class="field">
+              <span>入参 Schema (JSON)</span>
+              <textarea rows="6" class="mono" bind:value={wfInputSchemaText}></textarea>
+            </label>
+            <label class="field">
+              <span>AI 执行附加 Prompt（可选）</span>
               <textarea
                 rows="4"
-                value={selectedNode.data.config.instruction ?? selectedNode.data.config.expression ?? ""}
-                oninput={(e) => {
-                  if (selectedNode.data.nodeType === "condition") {
-                    selectedNode.data.config.expression = e.currentTarget.value;
-                  } else {
-                    selectedNode.data.config.instruction = e.currentTarget.value;
-                  }
-                }}
+                placeholder="例如：选择用户与模板时使用 generative_ui 卡片预览，确认后再发送。"
+                bind:value={wfAgentPrompt}
               ></textarea>
             </label>
+            <button class="btn" onclick={copyAiExecutionPrompt}>复制完整 AI 执行提示词</button>
           {/if}
-        {:else}
-          <div class="insp-head"><strong>工作流属性</strong></div>
-          <label class="field">
-            <span>工作流名称</span>
-            <input type="text" bind:value={wfName} />
-          </label>
-          <label class="field">
-            <span>描述</span>
-            <textarea rows="3" bind:value={wfDesc}></textarea>
-          </label>
-          <label class="field">
-            <span>入参 Schema (JSON)</span>
-            <textarea rows="6" class="mono" bind:value={wfInputSchemaText}></textarea>
-          </label>
+          </aside>
         {/if}
-      </aside>
+      </main>
     </div>
   {:else}
-    <div class="workspace">
+    <div class="runs-layout">
       <aside class="sidebar">
         <div class="section-title">运行与历史记录 ({runs.length})</div>
         <div class="tool-groups">
@@ -552,10 +903,18 @@
         >
           <Background />
           <Controls />
+          <FlowViewportSync fitKey={runsFitKey} nodeCount={runNodes.length} />
         </SvelteFlow>
+        {#if waitingConfirmStep}
+          <HumanConfirmBar
+            step={waitingConfirmStep}
+            busy={confirmBusy}
+            onConfirm={submitHumanConfirm}
+          />
+        {/if}
       </main>
 
-      <aside class="inspector">
+      <aside class="right-drawer">
         {#if activeRunDetail}
           <div class="insp-head"><strong>运行详情</strong></div>
           <div class="meta-box">
@@ -591,6 +950,29 @@
       </aside>
     </div>
   {/if}
+
+  {#if runModalOpen}
+    <RunInputModal
+      workflowName={wfName}
+      inputSchema={parsedInputSchema}
+      onClose={() => (runModalOpen = false)}
+      onStart={startLocalExecution}
+    />
+  {/if}
+
+  {#if detailNode}
+    <NodeDetailModal
+      node={detailNode}
+      {nodes}
+      {edges}
+      inputSchema={parsedInputSchema}
+      {availableTools}
+      onClose={() => (detailNodeId = "")}
+      onUpdateNode={() => {
+        nodes = [...nodes];
+      }}
+    />
+  {/if}
 </div>
 
 <style>
@@ -615,7 +997,7 @@
       --wf-bg: #f4f6f9;
       --wf-topbar: #ffffff;
       --wf-panel: #f8fafc;
-      --wf-canvas: #f1f5f9;
+      --wf-canvas: #f8fafc;
       --wf-card: #ffffff;
       --wf-item: #ffffff;
       --wf-border: #e2e8f0;
@@ -681,6 +1063,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
+    flex-wrap: wrap;
   }
   select, input, textarea {
     background: var(--wf-card);
@@ -703,6 +1086,12 @@
     background: #2563eb;
     border-color: #2563eb;
     color: #fff;
+  }
+  .btn.run-btn {
+    background: #059669;
+    border-color: #059669;
+    color: #fff;
+    font-weight: 600;
   }
   .btn.danger {
     background: #dc2626;
@@ -736,22 +1125,61 @@
     border-color: #ef4444;
     color: #ef4444;
   }
-  .workspace {
+  .editor-layout {
     flex: 1;
-    display: grid;
-    grid-template-columns: 250px 1fr 290px;
+    position: relative;
+    display: flex;
     min-height: 0;
   }
-  .sidebar, .inspector {
-    border-right: 1px solid var(--wf-border);
+  .editor-layout .canvas-wrap {
+    flex: 1;
+    position: relative;
+  }
+  .floating-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 370px;
+    max-width: 90vw;
+    z-index: 40;
     background: var(--wf-panel);
-    padding: 10px;
+    border-left: 1px solid var(--wf-border-strong);
+    padding: 14px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
+    box-shadow: -10px 0 30px rgba(0, 0, 0, 0.22);
+    animation: slideInRight 0.18s cubic-bezier(0.16, 1, 0.3, 1);
   }
-  .inspector {
+  @keyframes slideInRight {
+    from {
+      opacity: 0;
+      transform: translateX(28px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+  .runs-layout {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 250px 1fr 300px;
+    min-height: 0;
+  }
+  .sidebar, .right-drawer {
+    border-right: 1px solid var(--wf-border);
+    background: var(--wf-panel);
+    padding: 12px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+  }
+  .right-drawer {
     border-right: none;
     border-left: 1px solid var(--wf-border);
   }
@@ -766,65 +1194,32 @@
     color: var(--wf-muted);
     text-transform: uppercase;
   }
-  .palette-list, .tool-groups {
+  .tool-groups {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-  }
-  .cat-label {
-    font-size: 11px;
-    color: var(--wf-muted);
-    margin-top: 6px;
-    font-weight: 600;
-  }
-  .palette-item {
-    display: flex;
-    align-items: center;
     gap: 6px;
-    width: 100%;
-    text-align: left;
-    background: var(--wf-item);
-    border: 1px solid var(--wf-border);
-    color: var(--wf-text);
-    padding: 6px 8px;
-    border-radius: 6px;
-    font-size: 12px;
-    cursor: grab;
-  }
-  .tname {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .tag {
-    font-size: 10px;
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: rgba(16, 185, 129, 0.2);
-    color: #10b981;
-    flex-shrink: 0;
-  }
-  .tag.write {
-    background: rgba(245, 158, 11, 0.2);
-    color: #d97706;
-  }
-  .tag.warn {
-    background: rgba(245, 158, 11, 0.2);
-    color: #d97706;
-  }
-  .tag.purple {
-    background: rgba(168, 85, 247, 0.2);
-    color: #9333ea;
-  }
-  .tag.blue {
-    background: rgba(59, 130, 246, 0.2);
-    color: #2563eb;
   }
   .insp-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     font-size: 13px;
+  }
+  .insp-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .close-btn {
+    background: transparent;
+    border: 1px solid var(--wf-border);
+    color: var(--wf-muted);
+    border-radius: 6px;
+    width: 24px;
+    height: 24px;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
   }
   .field {
     display: flex;

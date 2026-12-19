@@ -2,6 +2,7 @@ mod db;
 mod discovery;
 mod mcp;
 mod plugin;
+mod runner;
 
 use dbx_plugin_sdk::{PluginMetadata, PluginServer};
 use plugin::WorkflowPlugin;

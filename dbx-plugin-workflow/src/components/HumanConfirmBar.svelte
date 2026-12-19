@@ -1,0 +1,154 @@
+<script>
+  let {
+    step,
+    busy = false,
+    onConfirm,
+  } = $props();
+
+  let note = $state("");
+
+  let parsed = $derived.by(() => {
+    try {
+      return JSON.parse(step?.inputSummary || "{}");
+    } catch {
+      return { prompt: step?.inputSummary || "请确认是否继续执行？", options: ["确认发送", "取消"] };
+    }
+  });
+
+  let prompt = $derived(parsed?.prompt || "请确认是否继续执行？");
+  let options = $derived(
+    Array.isArray(parsed?.options) && parsed.options.length > 0
+      ? parsed.options
+      : ["确认发送", "取消"],
+  );
+  let contextPreview = $derived(parsed?.contextPreview || null);
+</script>
+
+<div class="hc-banner">
+  <div class="hc-head">
+    <div class="hc-badge">⏸ 等待人工介入确认 · {step.nodeId}</div>
+  </div>
+  <div class="hc-prompt">{prompt}</div>
+
+  {#if contextPreview}
+    <details class="hc-ctx">
+      <summary>查看上游上下文数据</summary>
+      <pre>{JSON.stringify(contextPreview, null, 2)}</pre>
+    </details>
+  {/if}
+
+  <div class="hc-actions">
+    <input
+      class="hc-note"
+      type="text"
+      placeholder="可选：填写确认备注..."
+      bind:value={note}
+      disabled={busy}
+    />
+    <div class="hc-btns">
+      {#each options as opt, i}
+        {@const isCancel = opt.includes("取消") || opt.toLowerCase() === "cancel"}
+        <button
+          type="button"
+          class="hc-btn"
+          class:primary={!isCancel && i === 0}
+          class:danger={isCancel}
+          disabled={busy}
+          onclick={() => onConfirm?.(step.nodeId, opt, note)}
+        >
+          {opt}
+        </button>
+      {/each}
+    </div>
+  </div>
+</div>
+
+<style>
+  .hc-banner {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    z-index: 45;
+    background: var(--wf-topbar, #161a22);
+    border: 2px solid #f59e0b;
+    border-radius: 12px;
+    padding: 12px 14px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .hc-badge {
+    display: inline-block;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #f59e0b;
+  }
+  .hc-prompt {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--wf-text);
+    line-height: 1.45;
+  }
+  .hc-ctx summary {
+    font-size: 11.5px;
+    color: var(--wf-muted);
+    cursor: pointer;
+  }
+  .hc-ctx pre {
+    margin: 6px 0 0;
+    padding: 8px;
+    max-height: 130px;
+    overflow: auto;
+    border-radius: 6px;
+    background: var(--wf-bg);
+    border: 1px solid var(--wf-border);
+    font-size: 11px;
+  }
+  .hc-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .hc-note {
+    flex: 1;
+    min-width: 180px;
+    background: var(--wf-card);
+    color: var(--wf-text);
+    border: 1px solid var(--wf-border-strong);
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .hc-btns {
+    display: flex;
+    gap: 8px;
+  }
+  .hc-btn {
+    background: var(--wf-active-tab);
+    color: var(--wf-text);
+    border: 1px solid var(--wf-border-strong);
+    border-radius: 7px;
+    padding: 6px 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .hc-btn.primary {
+    background: #10b981;
+    border-color: #10b981;
+    color: #fff;
+  }
+  .hc-btn.danger {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: #ef4444;
+    color: #ef4444;
+  }
+  .hc-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+</style>
