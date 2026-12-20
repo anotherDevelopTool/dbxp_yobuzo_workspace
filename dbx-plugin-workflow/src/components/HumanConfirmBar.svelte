@@ -72,11 +72,13 @@
     right: 16px;
     bottom: 16px;
     z-index: 45;
-    background: var(--wf-topbar, #161a22);
-    border: 2px solid #f59e0b;
-    border-radius: 12px;
-    padding: 12px 14px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    background: var(--wf-glass-modal, rgba(20, 25, 36, 0.74));
+    backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    -webkit-backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    border: 1.5px solid rgba(245, 158, 11, 0.72);
+    border-radius: var(--wf-radius-panel, 20px);
+    padding: 13px 15px;
+    box-shadow: var(--wf-glass-shadow, 0 14px 36px rgba(0, 0, 0, 0.36)), inset 0 1px 0 rgba(255, 255, 255, 0.22);
     display: flex;
     flex-direction: column;
     gap: 8px;

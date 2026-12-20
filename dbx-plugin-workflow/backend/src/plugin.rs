@@ -250,6 +250,40 @@ impl PluginHandler for WorkflowPlugin {
                 let path = require_str(&params, "path")?;
                 read_markdown_file(path).map_err(to_err)
             }
+            "workflow/files/export-json" => {
+                let file_name = require_str(&params, "fileName")?;
+                let content = require_str(&params, "content")?;
+                let clean_name: String = file_name
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    .collect();
+                let safe_name = if clean_name.is_empty() {
+                    "workflow.json".to_string()
+                } else {
+                    clean_name
+                };
+                let mut base_dir = std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(std::path::PathBuf::from)
+                    .map(|p| p.join("Downloads"))
+                    .unwrap_or_else(std::env::temp_dir);
+                if !base_dir.is_dir() {
+                    let _ = std::fs::create_dir_all(&base_dir);
+                }
+                if !base_dir.is_dir() {
+                    base_dir = std::env::temp_dir();
+                }
+                let out_path = base_dir.join(&safe_name);
+                std::fs::write(&out_path, content.as_bytes())
+                    .map_err(|e| to_err(format!("写入导出文件失败: {e}")))?;
+                let full_path = out_path.to_string_lossy().to_string();
+                Ok(json!({
+                    "ok": true,
+                    "fileName": safe_name,
+                    "path": full_path,
+                    "bytes": content.len()
+                }))
+            }
             "workflow/agy/settings/get" => {
                 let settings = self.agy.load_settings().map_err(to_err)?;
                 Ok(json!({
@@ -295,6 +329,18 @@ impl PluginHandler for WorkflowPlugin {
                 let sid = require_str(&params, "sessionId")?;
                 let sess = self.agy.stop_session(sid).map_err(to_err)?;
                 Ok(json!({ "session": sess }))
+            }
+            "workflow/agy/suggest-ui" => {
+                let mode = params
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("chat");
+                let context = params
+                    .get("context")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let suggestion = self.agy.suggest_ui(mode, context).map_err(to_err)?;
+                Ok(json!({ "ok": true, "mode": mode, "suggestion": suggestion }))
             }
             "workflow/ui/open-browser" => {
                 let core = Arc::new(SharedCore {

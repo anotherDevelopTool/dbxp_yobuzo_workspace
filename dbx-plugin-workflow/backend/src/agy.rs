@@ -210,7 +210,31 @@ impl AgyManager {
         let mut prompt = format!(
             "请帮我执行 DBX 工作流「{}」(workflowId: {})。\n\n\
              【本次运行入参】\n```json\n{}\n```\n\n\
-             请先调用 `get_workflow_definition` 获取最新定义并严格按以下步骤与规范执行。\n\n{}",
+             请先调用 `get_workflow_definition` 获取最新定义并严格按以下步骤与规范执行。\n\n\
+             【DBX 内置 Chat 交互协议（强制，优先级最高）】\n\
+             当前运行在 DBX 内置 Chat 无头模式中，客户端**不支持** `ask_question` 工具（调用会返回空选择并报错）。\n\
+             因此请**绝对不要调用 `ask_question`**！\n\
+             每当需要：\n\
+             - 收集或确认入参（如 envName、username）\n\
+             - 让用户从查询结果/模板列表中选择\n\
+             - 节点执行失败（如端口未通、Token 失效、报错）时询问下一步处理方式\n\
+             请**不要直接结束工作流**，而是先暂停并在回复末尾输出一个 `choices` 代码块（DBX Chat 会把它渲染成和 IDE 一样的可点选卡片）：\n\
+             ```choices\n\
+             {{\n\
+               \"questions\": [\n\
+                 {{\n\
+                   \"key\": \"字段或决策标识\",\n\
+                   \"title\": \"清晰的问题标题\",\n\
+                   \"multi\": false,\n\
+                   \"allowOther\": true,\n\
+                   \"options\": [\n\
+                     {{ \"label\": \"选项标题\", \"detail\": \"可选说明\", \"value\": \"选择后传回的值\", \"tone\": \"primary|danger|default\" }}\n\
+                   ]\n\
+                 }}\n\
+               ]\n\
+             }}\n\
+             ```\n\
+             收到用户提交的选择后再继续下一步。节点失败时，默认给出「我已修复/启动隧道，请重试」「手动提供值并跳过该节点」「取消并结束本次工作流」三个选项。\n\n{}",
             wf.name, wf.id, inputs_str, guidelines
         );
         if let Some(extra) = custom_prompt {
@@ -363,6 +387,124 @@ impl AgyManager {
         });
         Ok(sess.summary(true))
     }
+
+    /// Ask `agy` in a fast one-shot call to propose mouse-clickable UI options
+    /// when workflow inputs or human-intervention replies cannot be parsed deterministically.
+    pub fn suggest_ui(&self, mode: &str, context: &str) -> Result<Value, String> {
+        let settings = self.load_settings()?;
+        let cli_path = resolve_cli_path(&settings)?;
+
+        let prompt = if mode == "inputs" {
+            format!(
+                "你是 UI 交互助手。请根据下面的工作流名称与入参 Schema，为每个缺少明确预设值的字段推荐 2~5 个用户最常用的点选值，避免用户手动敲键盘。\n\
+                 请**仅输出一个合法的 JSON 对象**（不要输出解释文字）：\n\
+                 {{\"fields\":[{{\"key\":\"参数名\",\"options\":[{{\"label\":\"展示文本\",\"value\":\"实际填入值\"}}]}}]}}\n\n\
+                 上下文：\n{}",
+                context.trim()
+            )
+        } else {
+            format!(
+                "你是 UI 交互助手。请根据下面的 AI 工作流最新回复，判断用户最可能需要做的选择或操作，生成 2~6 个可以直接用鼠标点击回复的选项卡，最大程度免去键盘输入。\n\
+                 请**仅输出一个合法的 JSON 对象**（不要输出解释文字）：\n\
+                 {{\"multi\":false,\"options\":[{{\"label\":\"简短标题\",\"detail\":\"可选补充说明\",\"value\":\"点击后发送给 AI 的完整回复文本\",\"tone\":\"primary|danger|default\"}}]}}\n\n\
+                 最新回复：\n{}",
+                context.trim()
+            )
+        };
+
+        let (mut child, mut stdin, stdout, _stderr) =
+            spawn_agy_process(&cli_path, &settings, None)?;
+
+        let init_msg = format_user_ndjson(&prompt);
+        writeln!(stdin, "{init_msg}")
+            .and_then(|_| stdin.flush())
+            .map_err(|e| format!("向 agy 发送 UI 推荐请求失败: {e}"))?;
+        drop(stdin);
+
+        let mut response_text = String::new();
+        let mut err_text = String::new();
+        let reader = BufReader::new(stdout);
+        for line in reader.lines().map_while(Result::ok) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let ev = val
+                .get("event")
+                .or_else(|| val.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if ev == "step_update" {
+                if let Some(delta) = val
+                    .get("step_update")
+                    .and_then(|su| su.get("text_delta"))
+                    .and_then(Value::as_str)
+                {
+                    response_text.push_str(delta);
+                }
+            } else if ev == "result" {
+                if let Some(res_obj) = val.get("result") {
+                    if let Some(r) = res_obj.get("response").and_then(Value::as_str) {
+                        if !r.trim().is_empty() {
+                            response_text = r.to_string();
+                        }
+                    }
+                    if let Some(e) = res_obj.get("error").and_then(Value::as_str) {
+                        if !e.trim().is_empty() {
+                            err_text = e.to_string();
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+
+        if !err_text.is_empty() && response_text.trim().is_empty() {
+            return Err(format!("agy 推荐 UI 失败: {err_text}"));
+        }
+
+        extract_json_object(&response_text)
+            .ok_or_else(|| "agy 返回内容不包含可解析的 JSON 选项".to_string())
+    }
+}
+
+fn extract_json_object(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if v.is_object() {
+            return Some(v);
+        }
+    }
+    if let Some(start) = trimmed.find("```") {
+        let after = &trimmed[start + 3..];
+        let body = after
+            .strip_prefix("json")
+            .or_else(|| after.strip_prefix("JSON"))
+            .unwrap_or(after);
+        if let Some(end) = body.find("```") {
+            let candidate = body[..end].trim();
+            if let Ok(v) = serde_json::from_str::<Value>(candidate) {
+                if v.is_object() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end > start {
+        if let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
+            if v.is_object() {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 fn resolve_cli_path(settings: &AgySettings) -> Result<String, String> {
@@ -491,20 +633,48 @@ fn extract_text_from_value(v: &Value) -> String {
     String::new()
 }
 
-fn detect_finished_workflow_status(
+fn detect_finished_workflow(
     store: &WorkflowStore,
     workflow_id: &str,
     started_at: i64,
-) -> Option<String> {
+) -> Option<(String, Option<String>)> {
     let runs = store.list_runs(20).ok()?;
     for r in runs {
         if r.workflow_id == workflow_id && r.started_at >= started_at - 2000 {
             if matches!(r.status.as_str(), "completed" | "failed" | "cancelled" | "timed_out") {
-                return Some(r.status);
+                return Some((r.status, r.summary));
             }
         }
     }
     None
+}
+
+fn append_run_summary_if_missing(sess: &mut AgySessionData, wf_status: &str, summary: Option<&str>) {
+    let Some(raw) = summary.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let already_shown = sess
+        .messages
+        .iter()
+        .rev()
+        .take(4)
+        .any(|m| m.text.contains(raw));
+    if already_shown {
+        return;
+    }
+    let header = match wf_status {
+        "failed" => "❌ **工作流执行失败**",
+        "completed" => "✅ **工作流已完成**",
+        "cancelled" => "⚠ **工作流已取消**",
+        "timed_out" => "⚠ **工作流已超时**",
+        _ => "ℹ **工作流已结束**",
+    };
+    sess.messages.push(AgyMessage {
+        id: format!("m-{}", &Uuid::new_v4().to_string()[..8]),
+        role: "assistant".to_string(),
+        text: format!("{header}\n\n{raw}"),
+        timestamp: now_ms(),
+    });
 }
 
 fn has_waiting_confirm_step(store: &WorkflowStore, workflow_id: &str, started_at: i64) -> bool {
@@ -573,9 +743,10 @@ fn reconcile_all_sessions(
 ) {
     for sess in map.values_mut() {
         if sess.status == "running" || sess.status == "waiting_input" {
-            if let Some(wf_status) =
-                detect_finished_workflow_status(store, &sess.workflow_id, sess.started_at)
+            if let Some((wf_status, summary)) =
+                detect_finished_workflow(store, &sess.workflow_id, sess.started_at)
             {
+                append_run_summary_if_missing(sess, &wf_status, summary.as_deref());
                 close_session_process(sess, wf_status);
             }
         }
@@ -622,7 +793,216 @@ fn spawn_stdout_reader(
                     .unwrap_or("");
                 match ev_type {
                     "init" => {
-                        // conversation_id already captured above; don't emit raw tool list as chat text
+                        if let Some(m) = val
+                            .get("init")
+                            .and_then(|i| i.get("model"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            sess.messages.push(AgyMessage {
+                                id: format!("m-{}", &Uuid::new_v4().to_string()[..8]),
+                                role: "system".to_string(),
+                                text: format!("🤖 模型：{m}"),
+                                timestamp: ts,
+                            });
+                        }
+                    }
+                    "step_update" => {
+                        let su = val.get("step_update").unwrap_or(&val);
+                        if let Some(cid) = su
+                            .get("conversation_id")
+                            .or_else(|| su.get("conversationId"))
+                            .and_then(Value::as_str)
+                        {
+                            if !cid.is_empty() {
+                                sess.conversation_id = Some(cid.to_string());
+                            }
+                        }
+
+                        let step_type = su
+                            .get("step_type")
+                            .or_else(|| su.get("type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let state = su
+                            .get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+
+                        // 1. Live text_delta streaming (agent_response etc.)
+                        if let Some(delta) = su
+                            .get("text_delta")
+                            .or_else(|| su.get("delta"))
+                            .and_then(Value::as_str)
+                        {
+                            if !delta.is_empty() {
+                                append_or_push_assistant(sess, delta, ts, true);
+                            }
+                        }
+
+                        // 2. Live thinking / reasoning delta
+                        let think_opt = su
+                            .get("thinking_delta")
+                            .or_else(|| su.get("thought"))
+                            .or_else(|| su.get("thinking"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+                        if let Some(th) = think_opt {
+                            if let Some(last) = sess.messages.last_mut() {
+                                if last.role == "system" && last.text.starts_with("💭 ") {
+                                    if last.text.chars().count() < 260 {
+                                        last.text.push_str(th);
+                                    }
+                                    last.timestamp = ts;
+                                } else {
+                                    sess.messages.push(AgyMessage {
+                                        id: format!("m-{}", &Uuid::new_v4().to_string()[..8]),
+                                        role: "system".to_string(),
+                                        text: format!("💭 {th}"),
+                                        timestamp: ts,
+                                    });
+                                }
+                            } else {
+                                sess.messages.push(AgyMessage {
+                                    id: format!("m-{}", &Uuid::new_v4().to_string()[..8]),
+                                    role: "system".to_string(),
+                                    text: format!("💭 {th}"),
+                                    timestamp: ts,
+                                });
+                            }
+                        }
+
+                        // 3. Tool / command / action step updates
+                        let is_noise = matches!(step_type, "user_input" | "agent_response" | "thinking" | "thought");
+                        let tool_name = su
+                            .get("tool_name")
+                            .or_else(|| su.get("toolName"))
+                            .or_else(|| su.get("tool_call").and_then(|tc| tc.get("name")))
+                            .or_else(|| su.get("name"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty());
+
+                        if !is_noise && (!step_type.is_empty() || tool_name.is_some()) {
+                            let label_name = tool_name.unwrap_or(step_type);
+                            let is_done = state.eq_ignore_ascii_case("DONE");
+                            let err_detail = su
+                                .get("error")
+                                .or_else(|| su.get("error_message"))
+                                .or_else(|| su.get("short_error"))
+                                .or_else(|| su.get("reason"))
+                                .or_else(|| su.get("stderr"))
+                                .or_else(|| su.get("detail"))
+                                .or_else(|| su.get("message"))
+                                .or_else(|| {
+                                    su.get("tool_result").and_then(|tr| {
+                                        tr.get("error")
+                                            .or_else(|| tr.get("stderr"))
+                                            .or_else(|| tr.get("message"))
+                                    })
+                                })
+                                .or_else(|| {
+                                    su.get("tool_call").and_then(|tc| {
+                                        tc.get("error").or_else(|| tc.get("error_message"))
+                                    })
+                                })
+                                .map(|v| {
+                                    let s = if let Some(str_v) = v.as_str() {
+                                        str_v.to_string()
+                                    } else {
+                                        let extracted = extract_text_from_value(v);
+                                        if extracted.is_empty() {
+                                            v.to_string()
+                                        } else {
+                                            extracted
+                                        }
+                                    };
+                                    s.replace('\n', " ").trim().to_string()
+                                })
+                                .filter(|s| !s.is_empty() && s != "null" && s != "{}");
+
+                            let is_err = state.eq_ignore_ascii_case("ERROR")
+                                || state.eq_ignore_ascii_case("FAILED")
+                                || su.get("is_error").and_then(Value::as_bool).unwrap_or(false)
+                                || err_detail.is_some();
+
+                            let args_preview = if is_err {
+                                let raw_err = err_detail
+                                    .or_else(|| {
+                                        su.get("output")
+                                            .or_else(|| {
+                                                su.get("tool_result").and_then(|tr| {
+                                                    tr.get("output").or_else(|| tr.get("content"))
+                                                })
+                                            })
+                                            .map(|v| {
+                                                if let Some(s) = v.as_str() {
+                                                    s.replace('\n', " ").trim().to_string()
+                                                } else {
+                                                    v.to_string()
+                                                }
+                                            })
+                                            .filter(|s| !s.is_empty() && s != "null" && s != "{}")
+                                    })
+                                    .unwrap_or_else(|| su.to_string());
+                                if raw_err.chars().count() > 260 {
+                                    format!("{}…", raw_err.chars().take(260).collect::<String>())
+                                } else {
+                                    raw_err
+                                }
+                            } else {
+                                su.get("tool_call")
+                                    .and_then(|tc| {
+                                        tc.get("input")
+                                            .or_else(|| tc.get("arguments"))
+                                            .or_else(|| tc.get("args"))
+                                    })
+                                    .or_else(|| su.get("input"))
+                                    .or_else(|| su.get("arguments"))
+                                    .or_else(|| su.get("summary"))
+                                    .or_else(|| su.get("command"))
+                                    .map(|v| {
+                                        let s = if let Some(str_v) = v.as_str() {
+                                            str_v.to_string()
+                                        } else {
+                                            v.to_string()
+                                        };
+                                        if s.chars().count() > 120 {
+                                            format!("{}…", s.chars().take(120).collect::<String>())
+                                        } else {
+                                            s
+                                        }
+                                    })
+                                    .filter(|s| !s.is_empty() && s != "{}")
+                                    .unwrap_or_default()
+                            };
+
+                            let prefix = if is_err {
+                                "⚠"
+                            } else if is_done {
+                                "✓"
+                            } else {
+                                "🔧"
+                            };
+                            let text = if args_preview.is_empty() {
+                                format!("{prefix} {label_name}")
+                            } else if is_err {
+                                format!("{prefix} {label_name}：{args_preview}")
+                            } else {
+                                format!("{prefix} {label_name} {args_preview}")
+                            };
+                            let dup = sess
+                                .messages
+                                .last()
+                                .is_some_and(|m| m.role == "tool" && m.text == text);
+                            if !dup {
+                                sess.messages.push(AgyMessage {
+                                    id: format!("m-{}", &Uuid::new_v4().to_string()[..8]),
+                                    role: "tool".to_string(),
+                                    text,
+                                    timestamp: ts,
+                                });
+                            }
+                        }
                     }
                     "assistant" | "message" | "assistant_message" | "text" => {
                         let text = val
@@ -713,12 +1093,13 @@ fn spawn_stdout_reader(
                             sess.status = "failed".to_string();
                             sess.needs_attention = true;
                         } else {
-                            let finished = detect_finished_workflow_status(
+                            let finished = detect_finished_workflow(
                                 &store,
                                 &sess.workflow_id,
                                 sess.started_at,
                             );
-                            if let Some(wf_status) = finished {
+                            if let Some((wf_status, summary)) = finished {
+                                append_run_summary_if_missing(sess, &wf_status, summary.as_deref());
                                 close_session_process(sess, wf_status);
                             } else {
                                 let waiting_step = has_waiting_confirm_step(
@@ -829,12 +1210,13 @@ fn spawn_stdout_reader(
         if let Some(sess) = map.get_mut(&session_id) {
             sess.stdin = None;
             if sess.status == "running" {
-                let finished = detect_finished_workflow_status(
+                let finished = detect_finished_workflow(
                     &store,
                     &sess.workflow_id,
                     sess.started_at,
                 );
-                if let Some(wf_status) = finished {
+                if let Some((wf_status, summary)) = finished {
+                    append_run_summary_if_missing(sess, &wf_status, summary.as_deref());
                     close_session_process(sess, wf_status);
                 } else {
                     let last_text = sess

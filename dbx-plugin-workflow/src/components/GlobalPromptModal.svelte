@@ -152,7 +152,9 @@
     position: fixed;
     inset: 0;
     z-index: 220;
-    background: rgba(0, 0, 0, 0.56);
+    background: var(--wf-glass-backdrop, rgba(4, 7, 14, 0.42));
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -161,11 +163,13 @@
   .modal-shell {
     width: min(1040px, 94vw);
     height: min(740px, 88vh);
-    background: var(--wf-topbar, #161a22);
+    background: var(--wf-glass-modal, rgba(20, 25, 36, 0.72));
+    backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    -webkit-backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
     color: var(--wf-text, #e5e7eb);
-    border: 1px solid var(--wf-border-strong, #374151);
-    border-radius: 14px;
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+    border: 1px solid var(--wf-glass-border-strong, rgba(255, 255, 255, 0.24));
+    border-radius: var(--wf-radius-modal, 22px);
+    box-shadow: var(--wf-glass-shadow, 0 24px 64px rgba(0, 0, 0, 0.48)), var(--wf-glass-specular, inset 0 1px 0 rgba(255, 255, 255, 0.25));
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -256,8 +260,8 @@
     align-items: center;
     gap: 6px;
     padding: 7px 16px;
-    border-bottom: 1px solid var(--wf-border);
-    background: var(--wf-panel);
+    border-bottom: 1px solid var(--wf-glass-border);
+    background: transparent;
     flex-wrap: wrap;
   }
   .md-btn {
@@ -312,7 +316,7 @@
     outline: none;
   }
   .preview-pane {
-    background: var(--wf-panel);
+    background: transparent;
     overflow-y: auto;
     padding: 12px 18px 18px;
   }

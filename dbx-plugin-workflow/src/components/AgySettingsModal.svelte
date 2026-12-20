@@ -8,30 +8,92 @@
     onClose,
   } = $props();
 
+  const MODEL_GROUPS = [
+    {
+      label: "Gemini (Helium / Neon / Carbon / Hydrogen)",
+      options: [
+        { value: "gemini-helium-medium", label: "Gemini Helium (Medium) · 推荐默认" },
+        { value: "gemini-helium-high", label: "Gemini Helium (High)" },
+        { value: "gemini-helium-low", label: "Gemini Helium (Low)" },
+        { value: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
+        { value: "gemini-4-neon-medium", label: "Gemini Neon (Medium)" },
+        { value: "gemini-4-neon-high", label: "Gemini Neon (High)" },
+        { value: "gemini-4-neon-low", label: "Gemini Neon (Low)" },
+        { value: "gemini-4-neon-xhigh", label: "Gemini Neon (XHigh)" },
+        { value: "gemini-4-carbon-medium", label: "Gemini Carbon (Medium)" },
+        { value: "gemini-4-carbon-high", label: "Gemini Carbon (High)" },
+        { value: "gemini-4-carbon-low", label: "Gemini Carbon (Low)" },
+        { value: "gemini-4-hydrogen-medium", label: "Gemini Hydrogen (Medium)" },
+        { value: "gemini-4-hydrogen-high", label: "Gemini Hydrogen (High)" },
+        { value: "gemini-4-hydrogen-low", label: "Gemini Hydrogen (Low)" },
+        { value: "gemini-4-hydrogen-xhigh", label: "Gemini Hydrogen (XHigh)" },
+      ],
+    },
+    {
+      label: "Orchestrator",
+      options: [
+        { value: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+        { value: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+      ],
+    },
+    {
+      label: "Claude (第三方额度)",
+      options: [
+        { value: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 (Medium)" },
+        { value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" },
+        { value: "claude-sonnet-5-5-low", label: "Claude Sonnet 5.5 (Low)" },
+        { value: "claude-opus-5-5-medium", label: "Claude Opus 5.5 (Medium)" },
+        { value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+        { value: "claude-opus-5-5-low", label: "Claude Opus 5.5 (Low)" },
+      ],
+    },
+  ];
+
+  const ALL_PRESET_MODELS = new Set([
+    "",
+    ...MODEL_GROUPS.flatMap((g) => g.options.map((o) => o.value)),
+  ]);
+  const DEFAULT_MODEL = "gemini-helium-medium";
+
   let draft = $state({
     cliPath: settings?.cliPath || "",
     httpProxy: settings?.httpProxy || "",
     httpsProxy: settings?.httpsProxy || "",
     noProxy: settings?.noProxy || "",
     workspace: settings?.workspace || "",
-    model: settings?.model || "",
+    model: settings?.model || DEFAULT_MODEL,
     permissionMode: settings?.permissionMode || "",
     extraEnv: settings?.extraEnv || "",
   });
+  let customModelMode = $state(
+    Boolean(settings?.model) && !ALL_PRESET_MODELS.has(settings.model),
+  );
   let busy = $state(false);
 
   $effect(() => {
+    const nextModel = settings?.model || DEFAULT_MODEL;
     draft = {
       cliPath: settings?.cliPath || "",
       httpProxy: settings?.httpProxy || "",
       httpsProxy: settings?.httpsProxy || "",
       noProxy: settings?.noProxy || "",
       workspace: settings?.workspace || "",
-      model: settings?.model || "",
+      model: nextModel,
       permissionMode: settings?.permissionMode || "",
       extraEnv: settings?.extraEnv || "",
     };
+    customModelMode = Boolean(nextModel) && !ALL_PRESET_MODELS.has(nextModel);
   });
+
+  function handleModelSelect(e) {
+    const val = e.currentTarget.value;
+    if (val === "__custom__") {
+      customModelMode = true;
+    } else {
+      customModelMode = false;
+      draft.model = val;
+    }
+  }
 
   function fillExampleProxy() {
     draft.httpProxy = "http://127.0.0.1:7897";
@@ -112,7 +174,28 @@
           </label>
           <label class="field">
             <span>{t("agySetModel")}</span>
-            <input type="text" placeholder="flash / pro / default" bind:value={draft.model} />
+            <select
+              value={customModelMode ? "__custom__" : draft.model}
+              onchange={handleModelSelect}
+            >
+              {#each MODEL_GROUPS as group}
+                <optgroup label={group.label}>
+                  {#each group.options as opt}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+              <option value="">CLI 默认（不传 --model）</option>
+              <option value="__custom__">手动输入自定义模型 ID…</option>
+            </select>
+            {#if customModelMode}
+              <input
+                type="text"
+                class="mono"
+                placeholder="例如：gemini-helium-medium"
+                bind:value={draft.model}
+              />
+            {/if}
           </label>
         </div>
         <label class="field">
@@ -151,7 +234,9 @@
     position: fixed;
     inset: 0;
     z-index: 225;
-    background: rgba(0, 0, 0, 0.56);
+    background: var(--wf-glass-backdrop, rgba(4, 7, 14, 0.42));
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -160,11 +245,13 @@
   .modal-shell {
     width: min(620px, 94vw);
     max-height: 88vh;
-    background: var(--wf-topbar, #161a22);
+    background: var(--wf-glass-modal, rgba(20, 25, 36, 0.72));
+    backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    -webkit-backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
     color: var(--wf-text, #e5e7eb);
-    border: 1px solid var(--wf-border-strong, #374151);
-    border-radius: 14px;
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+    border: 1px solid var(--wf-glass-border-strong, rgba(255, 255, 255, 0.24));
+    border-radius: var(--wf-radius-modal, 22px);
+    box-shadow: var(--wf-glass-shadow, 0 24px 64px rgba(0, 0, 0, 0.48)), var(--wf-glass-specular, inset 0 1px 0 rgba(255, 255, 255, 0.25));
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -211,13 +298,14 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-    background: var(--wf-panel);
+    background: transparent;
   }
   .section {
-    background: var(--wf-card);
-    border: 1px solid var(--wf-border);
-    border-radius: 10px;
-    padding: 12px;
+    background: var(--wf-glass-card);
+    border: 1px solid var(--wf-glass-border);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+    padding: 13px;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -272,8 +360,8 @@
     justify-content: flex-end;
     gap: 8px;
     padding: 10px 16px;
-    border-top: 1px solid var(--wf-border);
-    background: var(--wf-panel);
+    border-top: 1px solid var(--wf-glass-border);
+    background: transparent;
   }
   .btn {
     background: var(--wf-active-tab);

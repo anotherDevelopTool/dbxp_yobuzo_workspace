@@ -600,7 +600,9 @@
     position: fixed;
     inset: 0;
     z-index: 200;
-    background: rgba(0, 0, 0, 0.55);
+    background: var(--wf-glass-backdrop, rgba(4, 7, 14, 0.42));
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -608,22 +610,24 @@
   .modal-shell {
     width: 94vw;
     height: 88vh;
-    background: var(--wf-bg, #11141a);
+    background: var(--wf-glass-modal, rgba(20, 25, 36, 0.74));
+    backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    -webkit-backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
     color: var(--wf-text, #e5e7eb);
-    border: 1px solid var(--wf-border-strong, #374151);
-    border-radius: 12px;
+    border: 1px solid var(--wf-glass-border-strong, rgba(255, 255, 255, 0.24));
+    border-radius: var(--wf-radius-modal, 22px);
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+    box-shadow: var(--wf-glass-shadow, 0 24px 60px rgba(0, 0, 0, 0.45)), var(--wf-glass-specular, inset 0 1px 0 rgba(255, 255, 255, 0.25));
   }
   .modal-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 10px 16px;
-    border-bottom: 1px solid var(--wf-border);
-    background: var(--wf-topbar);
+    border-bottom: 1px solid var(--wf-glass-border);
+    background: transparent;
   }
   .head-left {
     display: flex;
@@ -689,10 +693,10 @@
     border-right: none;
   }
   .col-side {
-    background: var(--wf-panel);
+    background: rgba(255, 255, 255, 0.02);
   }
   .col-center {
-    background: var(--wf-topbar);
+    background: transparent;
   }
   .col-head {
     display: flex;
@@ -769,10 +773,11 @@
     gap: 12px;
   }
   .tree-grp {
-    border: 1px solid var(--wf-border);
-    border-radius: 8px;
-    padding: 8px 10px;
-    background: var(--wf-card);
+    border: 1px solid var(--wf-glass-border);
+    border-radius: 14px;
+    padding: 9px 11px;
+    background: var(--wf-glass-card);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
   }
   .tree-sum {
     display: flex;
@@ -866,10 +871,11 @@
     line-height: 1.45;
   }
   .info-card {
-    background: var(--wf-card);
-    border: 1px solid var(--wf-border);
-    border-radius: 8px;
-    padding: 10px;
+    background: var(--wf-glass-card);
+    border: 1px solid var(--wf-glass-border);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+    padding: 10px 11px;
     font-size: 12px;
   }
   .ver-footer {

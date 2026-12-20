@@ -277,18 +277,20 @@
   }
   .hover-bar {
     position: absolute;
-    top: -28px;
+    top: -30px;
     display: flex;
     align-items: center;
     gap: 4px;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.15s;
-    background: var(--wf-card, #1e222a);
-    border: 1px solid var(--wf-border, #374151);
-    border-radius: 6px;
-    padding: 2px 5px;
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    background: var(--wf-glass-modal, rgba(24, 29, 41, 0.72));
+    backdrop-filter: var(--wf-glass-blur-sm, blur(14px) saturate(165%));
+    -webkit-backdrop-filter: var(--wf-glass-blur-sm, blur(14px) saturate(165%));
+    border: 1px solid var(--wf-glass-border, rgba(255, 255, 255, 0.16));
+    border-radius: 999px;
+    padding: 3px 7px;
+    box-shadow: var(--wf-glass-shadow-sm, 0 6px 20px rgba(0, 0, 0, 0.28)), var(--wf-glass-specular, inset 0 1px 0 rgba(255, 255, 255, 0.2));
   }
   .n8n-wrap:hover .hover-bar,
   .n8n-wrap.selected .hover-bar {
@@ -317,12 +319,14 @@
     top: -4px;
     left: 102px;
     z-index: 100;
-    min-width: 190px;
-    background: var(--wf-card, #1e222a);
-    border: 1px solid var(--wf-border-strong, #374151);
-    border-radius: 10px;
-    padding: 5px;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+    min-width: 196px;
+    background: var(--wf-glass-modal, rgba(22, 27, 38, 0.76));
+    backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    -webkit-backdrop-filter: var(--wf-glass-blur, blur(24px) saturate(185%));
+    border: 1px solid var(--wf-glass-border, rgba(255, 255, 255, 0.18));
+    border-radius: var(--wf-radius-panel, 16px);
+    padding: 6px;
+    box-shadow: var(--wf-glass-shadow, 0 16px 40px rgba(0, 0, 0, 0.42)), var(--wf-glass-specular, inset 0 1px 0 rgba(255, 255, 255, 0.24));
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -336,10 +340,11 @@
     background: transparent;
     border: none;
     color: var(--wf-text, #e5e7eb);
-    padding: 6px 8px;
-    border-radius: 6px;
+    padding: 7px 10px;
+    border-radius: 10px;
     font-size: 12px;
     cursor: pointer;
+    transition: background 0.12s ease;
   }
   .ctx-item:hover {
     background: rgba(59, 130, 246, 0.14);
@@ -377,17 +382,22 @@
     position: relative;
     width: 78px;
     height: 78px;
-    border-radius: 16px;
-    background: var(--wf-card, #ffffff);
-    border: 2px solid var(--wf-border-strong, #cbd5e1);
+    border-radius: var(--wf-radius-panel, 20px);
+    background: var(--wf-glass-bg, rgba(255, 255, 255, 0.08));
+    backdrop-filter: var(--wf-glass-blur-sm, blur(14px) saturate(165%));
+    -webkit-backdrop-filter: var(--wf-glass-blur-sm, blur(14px) saturate(165%));
+    border: 1.5px solid var(--wf-glass-border-strong, rgba(255, 255, 255, 0.24));
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.1);
-    transition: border-color 0.15s, box-shadow 0.15s;
+    box-shadow: var(--wf-glass-shadow-sm, 0 8px 22px rgba(0, 0, 0, 0.24)), var(--wf-glass-specular, inset 0 1px 0 rgba(255, 255, 255, 0.25));
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  }
+  .n8n-wrap:hover .n8n-tile {
+    transform: translateY(-1px);
   }
   .n8n-tile.trigger {
-    border-radius: 34px 14px 14px 34px;
+    border-radius: 36px 20px 20px 36px;
   }
   .n8n-wrap.selected .n8n-tile {
     border-color: #3b82f6;

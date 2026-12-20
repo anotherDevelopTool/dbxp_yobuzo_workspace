@@ -83,6 +83,110 @@
   let editorFitKey = $state(0);
   let runsFitKey = $state(0);
 
+  const STYLE_OPTIONS = [
+    { id: "classic", labelKey: "styleClassic", descKey: "styleClassicDesc", swatch: "linear-gradient(135deg, #1e222a, #3b82f6)" },
+    { id: "glass", labelKey: "styleGlass", descKey: "styleGlassDesc", swatch: "linear-gradient(135deg, rgba(148,163,184,0.65), rgba(56,189,248,0.55))" },
+    { id: "aurora", labelKey: "styleAurora", descKey: "styleAuroraDesc", swatch: "linear-gradient(135deg, #7c3aed, #06b6d4)" },
+    { id: "paper", labelKey: "stylePaper", descKey: "stylePaperDesc", swatch: "linear-gradient(135deg, #f5f2eb, #94a3b8)" },
+  ];
+
+  let uiStyle = $state("classic");
+  let styleMenuOpen = $state(false);
+  let toolbarMode = $state("ribbon"); // "ribbon" | "floating"
+  let floatingOrient = $state("horizontal"); // "horizontal" | "vertical"
+  let floatingPos = $state({ x: 300, y: 16 });
+  let headerEl = $state(null);
+  let importInputEl = $state(null);
+  let dragState = null;
+
+  function clampFloatingPos(x, y) {
+    if (typeof window === "undefined") return { x, y };
+    const w = headerEl?.offsetWidth || 260;
+    const h = headerEl?.offsetHeight || 60;
+    const maxX = Math.max(8, window.innerWidth - Math.min(w, window.innerWidth - 16) - 8);
+    const maxY = Math.max(8, window.innerHeight - Math.min(h, window.innerHeight - 16) - 8);
+    return {
+      x: Math.round(Math.min(Math.max(8, x), maxX)),
+      y: Math.round(Math.min(Math.max(8, y), maxY)),
+    };
+  }
+
+  function saveToolbarPrefs() {
+    try {
+      localStorage.setItem(
+        "wf-toolbar-prefs",
+        JSON.stringify({ mode: toolbarMode, orient: floatingOrient, pos: floatingPos }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function toggleToolbarMode() {
+    toolbarMode = toolbarMode === "ribbon" ? "floating" : "ribbon";
+    styleMenuOpen = false;
+    if (toolbarMode === "floating") {
+      floatingPos = clampFloatingPos(floatingPos.x, floatingPos.y);
+    }
+    saveToolbarPrefs();
+  }
+
+  function toggleFloatingOrient() {
+    floatingOrient = floatingOrient === "horizontal" ? "vertical" : "horizontal";
+    styleMenuOpen = false;
+    requestAnimationFrame(() => {
+      floatingPos = clampFloatingPos(floatingPos.x, floatingPos.y);
+      saveToolbarPrefs();
+    });
+  }
+
+  function startToolbarDrag(e) {
+    if (toolbarMode !== "floating") return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget;
+    target?.setPointerCapture?.(e.pointerId);
+    dragState = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: floatingPos.x,
+      origY: floatingPos.y,
+    };
+  }
+
+  function moveToolbarDrag(e) {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    floatingPos = clampFloatingPos(dragState.origX + dx, dragState.origY + dy);
+  }
+
+  function endToolbarDrag(e) {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    dragState = null;
+    saveToolbarPrefs();
+  }
+
+  function applyUiStyle(next) {
+    const valid = STYLE_OPTIONS.some((s) => s.id === next) ? next : "classic";
+    uiStyle = valid;
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute("data-wf-style", valid);
+    }
+    try {
+      localStorage.setItem("wf-ui-style", valid);
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function selectUiStyle(next) {
+    applyUiStyle(next);
+    styleMenuOpen = false;
+  }
+
   async function invoke(method, params = {}) {
     const plain = JSON.parse(JSON.stringify(params ?? {}));
     return window.dbxPlugin.invoke(method, plain);
@@ -549,6 +653,144 @@
     }
   }
 
+  async function exportCurrentWorkflow() {
+    if (!wfName.trim() && nodes.length === 0) {
+      showToast(t("toastNeedWfName"), "error");
+      return;
+    }
+    let inputSchema = {};
+    try {
+      inputSchema = JSON.parse(wfInputSchemaText || "{}");
+    } catch {
+      showToast(t("toastInvalidSchema"), "error");
+      return;
+    }
+    const def = {
+      inputSchema,
+      agentPrompt: wfAgentPrompt.trim() || undefined,
+      nodes: nodes.map((n) => ({
+        id: n.id,
+        type: n.data.nodeType,
+        label: n.data.label,
+        tool: n.data.tool || undefined,
+        disabled: Boolean(n.data.disabled) || undefined,
+        position: n.position,
+        config: n.data.config || {},
+        settings: n.data.settings || undefined,
+      })),
+      edges: edges.map((e) => ({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        sourceHandle: e.sourceHandle || undefined,
+        label: e.label || undefined,
+      })),
+    };
+    const payload = {
+      format: "dbx-workflow",
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      workflow: {
+        id: activeWorkflowId || undefined,
+        name: wfName.trim() || "untitled-workflow",
+        description: wfDesc.trim(),
+        published: wfPublished,
+        definition: def,
+      },
+    };
+    const safeName = (activeWorkflowId || wfName.trim() || "workflow")
+      .replace(/[^a-zA-Z0-9_\-]+/g, "_");
+    const fileName = `${safeName}.workflow.json`;
+    const jsonText = JSON.stringify(payload, null, 2);
+
+    try {
+      const res = await invoke("workflow/files/export-json", {
+        fileName,
+        content: jsonText,
+      });
+      if (res?.path) {
+        try {
+          await navigator.clipboard?.writeText(res.path);
+        } catch {
+          // ignore clipboard errors
+        }
+        showToast(t("toastExportedWf", { file: res.path }), "ok");
+        return;
+      }
+    } catch {
+      // fall back to browser blob download
+    }
+
+    const blob = new Blob([jsonText], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(t("toastExportedWf", { file: fileName }), "ok");
+  }
+
+  function triggerImportWorkflow() {
+    if (importInputEl) {
+      importInputEl.value = "";
+      importInputEl.click();
+    }
+  }
+
+  async function handleImportFile(e) {
+    const file = e?.currentTarget?.files?.[0];
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      const fallbackName = file.name.replace(/\.workflow\.json$|\.json$/i, "") || "Imported Workflow";
+      const candidates = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.workflows)
+          ? parsed.workflows
+          : [parsed?.workflow && typeof parsed.workflow === "object" ? parsed.workflow : parsed];
+
+      let lastSaved = null;
+      for (const item of candidates) {
+        if (!item || typeof item !== "object") continue;
+        const def =
+          item.definition && typeof item.definition === "object"
+            ? item.definition
+            : Array.isArray(item.nodes)
+              ? {
+                  inputSchema: item.inputSchema || {},
+                  agentPrompt: item.agentPrompt || undefined,
+                  nodes: item.nodes,
+                  edges: Array.isArray(item.edges) ? item.edges : [],
+                }
+              : null;
+        if (!def || !Array.isArray(def.nodes)) {
+          throw new Error("无效的工作流 JSON 结构（缺少 definition.nodes）");
+        }
+        const res = await invoke("workflow/save", {
+          id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : undefined,
+          name: String(item.name || fallbackName).trim(),
+          description: String(item.description || "").trim(),
+          published: item.published !== false,
+          definition: def,
+        });
+        lastSaved = res?.workflow || null;
+      }
+
+      if (lastSaved) {
+        await refreshAll();
+        loadWorkflowIntoEditor(lastSaved);
+        mode = "editor";
+        showToast(t("toastImportedWf", { name: lastSaved.name }), "ok");
+      }
+    } catch (err) {
+      showToast(t("toastImportFailed", { err: String(err?.message || err) }), "error");
+    }
+  }
+
   async function saveGlobalGuidelines(nextText) {
     try {
       const res = await invoke("workflow/settings/save", {
@@ -853,8 +1095,34 @@
 
   onMount(() => {
     stopLocaleSync = syncHostLocale();
+    try {
+      const saved = localStorage.getItem("wf-ui-style");
+      applyUiStyle(saved || "classic");
+      const rawTb = localStorage.getItem("wf-toolbar-prefs");
+      if (rawTb) {
+        const parsed = JSON.parse(rawTb);
+        if (parsed?.mode === "floating" || parsed?.mode === "ribbon") {
+          toolbarMode = parsed.mode;
+        }
+        if (parsed?.orient === "vertical" || parsed?.orient === "horizontal") {
+          floatingOrient = parsed.orient;
+        }
+        if (typeof parsed?.pos?.x === "number" && typeof parsed?.pos?.y === "number") {
+          floatingPos = clampFloatingPos(parsed.pos.x, parsed.pos.y);
+        }
+      }
+    } catch {
+      applyUiStyle("classic");
+    }
+    const onResize = () => {
+      if (toolbarMode === "floating") {
+        floatingPos = clampFloatingPos(floatingPos.x, floatingPos.y);
+      }
+    };
+    window.addEventListener("resize", onResize);
     refreshAll();
     pollTimer = setInterval(pollActiveRuns, 1000);
+    return () => window.removeEventListener("resize", onResize);
   });
 
   // When the Agy chat modal is open, poll that active session faster (350ms) for live streaming echo.
@@ -886,8 +1154,41 @@
   });
 </script>
 
+<svelte:window onclick={() => (styleMenuOpen = false)} />
+<input
+  bind:this={importInputEl}
+  type="file"
+  accept=".json,application/json"
+  style="display: none;"
+  onchange={handleImportFile}
+/>
+
 <div class="shell">
-  <header class="ribbon-shell">
+  <header
+    bind:this={headerEl}
+    class="ribbon-shell"
+    class:is-floating={toolbarMode === "floating"}
+    class:is-vertical={toolbarMode === "floating" && floatingOrient === "vertical"}
+    style={toolbarMode === "floating" ? `left: ${floatingPos.x}px; top: ${floatingPos.y}px;` : ""}
+  >
+    {#if toolbarMode === "floating"}
+      <button
+        type="button"
+        class="tb-drag-handle"
+        title={t("tbDragTip")}
+        aria-label={t("tbDragTip")}
+        onpointerdown={startToolbarDrag}
+        onpointermove={moveToolbarDrag}
+        onpointerup={endToolbarDrag}
+        onpointercancel={endToolbarDrag}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/>
+          <circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/>
+          <circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/>
+        </svg>
+      </button>
+    {/if}
     <!-- Left: Tabs + active workflow pill -->
     <div class="ribbon-left">
       <div class="ribbon-tabs">
@@ -927,6 +1228,16 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
               <span>{t("rbSave")}</span>
             </button>
+            <div class="rb-stack">
+              <button type="button" class="rb-btn-sm" onclick={exportCurrentWorkflow} title={t("exportWfTip")}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>{t("rbExport")}</span>
+              </button>
+              <button type="button" class="rb-btn-sm" onclick={triggerImportWorkflow} title={t("importWfTip")}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>{t("rbImport")}</span>
+              </button>
+            </div>
           </div>
           <div class="ribbon-group-label">{t("rbGroupFile")}</div>
         </div>
@@ -1010,10 +1321,6 @@
                 <span class="rb-dot"></span>
               {/if}
             </button>
-            <button type="button" class="rb-btn-lg tone-new" onclick={openInBrowser} title={t("openBrowserTip")}>
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              <span>{t("rbOpenBrowser")}</span>
-            </button>
           </div>
           <div class="ribbon-group-label">{t("rbGroupPublish")}</div>
         </div>
@@ -1068,12 +1375,96 @@
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
               <span>{t("rbGlobalPrompt")}</span>
             </button>
-            <button type="button" class="rb-btn-lg tone-new" onclick={openInBrowser} title={t("openBrowserTip")}>
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupEnv")}</div>
+        </div>
+      {/if}
+    </div>
+
+    <!-- Far right: Collapsed More Menu (Style & Toolbar Layout) -->
+    <div class="ribbon-style-wrap">
+      <button
+        type="button"
+        class="rb-btn-lg tone-settings rb-mini"
+        class:active={styleMenuOpen}
+        onclick={(e) => {
+          e.stopPropagation();
+          styleMenuOpen = !styleMenuOpen;
+        }}
+        title={t("rbMoreTip")}
+        aria-label={t("rbMoreTip")}
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+        </svg>
+      </button>
+
+      {#if styleMenuOpen}
+        <div
+          class="style-popover"
+          role="menu"
+          tabindex="-1"
+          onclick={(e) => e.stopPropagation()}
+          onkeydown={(e) => { if (e.key === "Escape") styleMenuOpen = false; }}
+        >
+          <div class="popover-section-label">{t("menuLayoutSection")}</div>
+          <div class="popover-layout-row">
+            <button type="button" class="popover-pill" onclick={toggleToolbarMode}>
+              {#if toolbarMode === "ribbon"}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="8" rx="3"/><path d="M9 12h6"/><path d="M12 3v3"/><path d="m9 5 3-2 3 2"/></svg>
+                <span>{t("tbFloat")}</span>
+              {:else}
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="6" rx="2"/><path d="M12 21v-8"/><path d="m9 16 3-3 3 3"/></svg>
+                <span>{t("tbDock")}</span>
+              {/if}
+            </button>
+            {#if toolbarMode === "floating"}
+              <button type="button" class="popover-pill" onclick={toggleFloatingOrient}>
+                {#if floatingOrient === "horizontal"}
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="18" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="15" x2="16" y2="15"/></svg>
+                  <span>{t("tbVert")}</span>
+                {:else}
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="8" rx="2"/><line x1="9" y1="8" x2="9" y2="16"/><line x1="15" y1="8" x2="15" y2="16"/></svg>
+                  <span>{t("tbHoriz")}</span>
+                {/if}
+              </button>
+            {/if}
+          </div>
+
+          <div class="popover-layout-row">
+            <button
+              type="button"
+              class="popover-pill"
+              onclick={() => {
+                styleMenuOpen = false;
+                openInBrowser();
+              }}
+              title={t("openBrowserTip")}
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
               <span>{t("rbOpenBrowser")}</span>
             </button>
           </div>
-          <div class="ribbon-group-label">{t("rbGroupEnv")}</div>
+
+          <div class="popover-sep"></div>
+          <div class="popover-section-label">{t("menuStyleSection")}</div>
+          {#each STYLE_OPTIONS as opt}
+            <button
+              type="button"
+              class="style-opt"
+              class:active={uiStyle === opt.id}
+              onclick={() => selectUiStyle(opt.id)}
+            >
+              <span class="style-swatch" style:background={opt.swatch}></span>
+              <span class="style-meta">
+                <span class="style-name">{t(opt.labelKey)}</span>
+                <span class="style-desc">{t(opt.descKey)}</span>
+              </span>
+              {#if uiStyle === opt.id}
+                <span class="style-check">✓</span>
+              {/if}
+            </button>
+          {/each}
         </div>
       {/if}
     </div>
@@ -1372,23 +1763,25 @@
       </main>
     </div>
   {:else}
-    <div class="runs-layout">
+    <div class="runs-layout" class:has-chat={Boolean(activeAgySession)} class:drawer-open={runsDrawerOpen}>
       <main class="canvas-wrap">
-        <SvelteFlow
-          nodes={runNodes}
-          edges={runEdges}
-          {nodeTypes}
-          colorMode="system"
-          fitView
-          nodesDraggable={false}
-          nodesConnectable={false}
-          onnodeclick={({ node }) => (selectedRunNodeId = node.id)}
-          onpaneclick={() => (runsDrawerOpen = false)}
-        >
-          <Background />
-          <Controls />
-          <FlowViewportSync fitKey={runsFitKey} nodeCount={runNodes.length} />
-        </SvelteFlow>
+        {#if !activeAgySession}
+          <SvelteFlow
+            nodes={runNodes}
+            edges={runEdges}
+            {nodeTypes}
+            colorMode="system"
+            fitView
+            nodesDraggable={false}
+            nodesConnectable={false}
+            onnodeclick={({ node }) => (selectedRunNodeId = node.id)}
+            onpaneclick={() => (runsDrawerOpen = false)}
+          >
+            <Background />
+            <Controls />
+            <FlowViewportSync fitKey={runsFitKey} nodeCount={runNodes.length} />
+          </SvelteFlow>
+        {/if}
 
         <aside class="left-drawer" class:collapsed={!runsDrawerOpen} aria-label={t("runsListTitle", { count: runs.length })}>
           <div class="left-drawer-head">
@@ -1410,6 +1803,7 @@
                   type="button"
                   class="agy-task-card"
                   class:attention={sess.needsAttention}
+                  class:selected={sess.sessionId === activeAgySessionId}
                   onclick={() => openAgyChat(sess.sessionId)}
                 >
                   <div class="run-top">
@@ -1434,8 +1828,19 @@
                 class:selected={r.runId === activeRunId}
                 role="button"
                 tabindex="0"
-                onclick={() => selectRun(r.runId)}
-                onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectRun(r.runId); } }}
+                onclick={() => {
+                  activeAgySessionId = "";
+                  activeAgySession = null;
+                  selectRun(r.runId);
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    activeAgySessionId = "";
+                    activeAgySession = null;
+                    selectRun(r.runId);
+                  }
+                }}
               >
                 <div class="run-top">
                   <span class="run-name">{r.workflowName}</span>
@@ -1548,6 +1953,7 @@
       onClose={() => (runModalOpen = false)}
       onStart={startLocalExecution}
       onStartAgy={startAgyExecution}
+      onSuggestUi={(payload) => invoke("workflow/agy/suggest-ui", payload)}
     />
   {/if}
 
@@ -1566,6 +1972,7 @@
       sending={agySending}
       onSend={sendAgyMessage}
       onStop={stopAgySession}
+      onSuggestUi={(payload) => invoke("workflow/agy/suggest-ui", payload)}
       onClose={() => {
         activeAgySessionId = "";
         activeAgySession = null;
@@ -1608,12 +2015,51 @@
 </div>
 
 <style>
-  :global(:root) {
+  /* Default / Liquid Glass (iOS 26 style) */
+  :global(:root),
+  :global(:root[data-wf-style="glass"]) {
     color-scheme: light dark;
+    --wf-bg: #0c0f16;
+    --wf-topbar: rgba(22, 27, 38, 0.62);
+    --wf-panel: rgba(21, 26, 36, 0.58);
+    --wf-canvas: #0b0e15;
+    --wf-canvas-bg:
+      radial-gradient(circle at 14% 18%, rgba(56, 189, 248, 0.14), transparent 42%),
+      radial-gradient(circle at 86% 24%, rgba(167, 139, 250, 0.13), transparent 44%),
+      radial-gradient(circle at 52% 88%, rgba(16, 185, 129, 0.1), transparent 46%),
+      #0b0e15;
+    --wf-card: rgba(255, 255, 255, 0.07);
+    --wf-item: rgba(255, 255, 255, 0.055);
+    --wf-border: rgba(255, 255, 255, 0.11);
+    --wf-border-strong: rgba(255, 255, 255, 0.2);
+    --wf-text: #f1f5f9;
+    --wf-text-muted: #d1d5db;
+    --wf-muted: #94a3b8;
+    --wf-active-tab: rgba(255, 255, 255, 0.13);
+    --wf-glass-bg: rgba(24, 29, 41, 0.56);
+    --wf-glass-modal: rgba(20, 25, 36, 0.72);
+    --wf-glass-card: rgba(255, 255, 255, 0.068);
+    --wf-glass-card-hover: rgba(255, 255, 255, 0.12);
+    --wf-glass-border: rgba(255, 255, 255, 0.16);
+    --wf-glass-border-strong: rgba(255, 255, 255, 0.26);
+    --wf-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.26), inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+    --wf-glass-shadow: 0 16px 42px rgba(0, 0, 0, 0.44), 0 2px 10px rgba(0, 0, 0, 0.26);
+    --wf-glass-shadow-sm: 0 8px 22px rgba(0, 0, 0, 0.28);
+    --wf-glass-blur: blur(24px) saturate(185%);
+    --wf-glass-blur-sm: blur(14px) saturate(165%);
+    --wf-glass-backdrop: rgba(4, 7, 14, 0.42);
+    --wf-radius-panel: 20px;
+    --wf-radius-card: 14px;
+    --wf-radius-modal: 22px;
+  }
+
+  /* Classic (solid flat previous theme) */
+  :global(:root[data-wf-style="classic"]) {
     --wf-bg: #11141a;
     --wf-topbar: #161a22;
     --wf-panel: #151921;
     --wf-canvas: #0f1218;
+    --wf-canvas-bg: #0f1218;
     --wf-card: #1e222a;
     --wf-item: #1c212b;
     --wf-border: #2a303c;
@@ -1622,14 +2068,129 @@
     --wf-text-muted: #d1d5db;
     --wf-muted: #9ca3af;
     --wf-active-tab: #232936;
+    --wf-glass-bg: #151921;
+    --wf-glass-modal: #161a22;
+    --wf-glass-card: #1c212b;
+    --wf-glass-card-hover: #232936;
+    --wf-glass-border: #2a303c;
+    --wf-glass-border-strong: #374151;
+    --wf-glass-specular: none;
+    --wf-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+    --wf-glass-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.2);
+    --wf-glass-blur: none;
+    --wf-glass-blur-sm: none;
+    --wf-glass-backdrop: rgba(0, 0, 0, 0.56);
+    --wf-radius-panel: 12px;
+    --wf-radius-card: 8px;
+    --wf-radius-modal: 14px;
+  }
+
+  /* Aurora (violet/cyan neon glow style) */
+  :global(:root[data-wf-style="aurora"]) {
+    --wf-bg: #0a0b1a;
+    --wf-topbar: rgba(16, 17, 40, 0.72);
+    --wf-panel: rgba(15, 16, 36, 0.68);
+    --wf-canvas: #090a18;
+    --wf-canvas-bg:
+      radial-gradient(circle at 12% 14%, rgba(139, 92, 246, 0.24), transparent 40%),
+      radial-gradient(circle at 88% 20%, rgba(6, 182, 212, 0.2), transparent 42%),
+      radial-gradient(circle at 50% 92%, rgba(236, 72, 153, 0.14), transparent 44%),
+      #090a18;
+    --wf-card: rgba(124, 58, 237, 0.11);
+    --wf-item: rgba(15, 23, 42, 0.55);
+    --wf-border: rgba(139, 92, 246, 0.24);
+    --wf-border-strong: rgba(34, 211, 238, 0.38);
+    --wf-text: #f3f4ff;
+    --wf-text-muted: #c7d2fe;
+    --wf-muted: #94a3c8;
+    --wf-active-tab: rgba(124, 58, 237, 0.24);
+    --wf-glass-bg: rgba(15, 17, 38, 0.62);
+    --wf-glass-modal: rgba(13, 15, 34, 0.78);
+    --wf-glass-card: rgba(139, 92, 246, 0.09);
+    --wf-glass-card-hover: rgba(34, 211, 238, 0.14);
+    --wf-glass-border: rgba(139, 92, 246, 0.32);
+    --wf-glass-border-strong: rgba(34, 211, 238, 0.52);
+    --wf-glass-specular: inset 0 1px 0 rgba(196, 181, 253, 0.38), 0 0 18px rgba(124, 58, 237, 0.14);
+    --wf-glass-shadow: 0 18px 46px rgba(4, 6, 22, 0.62), 0 0 28px rgba(6, 182, 212, 0.1);
+    --wf-glass-shadow-sm: 0 8px 24px rgba(4, 6, 22, 0.42);
+    --wf-glass-blur: blur(22px) saturate(190%);
+    --wf-glass-blur-sm: blur(12px) saturate(170%);
+    --wf-glass-backdrop: rgba(5, 4, 18, 0.52);
+    --wf-radius-panel: 16px;
+    --wf-radius-card: 11px;
+    --wf-radius-modal: 18px;
+  }
+
+  /* Minimal Paper (warm calm editorial matte style) */
+  :global(:root[data-wf-style="paper"]) {
+    --wf-bg: #1c1b19;
+    --wf-topbar: #24221f;
+    --wf-panel: #22201d;
+    --wf-canvas: #191816;
+    --wf-canvas-bg: #191816;
+    --wf-card: #292622;
+    --wf-item: #272420;
+    --wf-border: #3a3630;
+    --wf-border-strong: #4e483f;
+    --wf-text: #f3eee4;
+    --wf-text-muted: #d6cec0;
+    --wf-muted: #9e9586;
+    --wf-active-tab: #332f2a;
+    --wf-glass-bg: #22201d;
+    --wf-glass-modal: #24221f;
+    --wf-glass-card: #2a2723;
+    --wf-glass-card-hover: #35312c;
+    --wf-glass-border: #3a3630;
+    --wf-glass-border-strong: #4e483f;
+    --wf-glass-specular: none;
+    --wf-glass-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+    --wf-glass-shadow-sm: 0 4px 12px rgba(0, 0, 0, 0.18);
+    --wf-glass-blur: none;
+    --wf-glass-blur-sm: none;
+    --wf-glass-backdrop: rgba(18, 16, 14, 0.56);
+    --wf-radius-panel: 10px;
+    --wf-radius-card: 7px;
+    --wf-radius-modal: 12px;
   }
 
   @media (prefers-color-scheme: light) {
-    :global(:root) {
+    :global(:root),
+    :global(:root[data-wf-style="glass"]) {
+      --wf-bg: #eef2f8;
+      --wf-topbar: rgba(255, 255, 255, 0.64);
+      --wf-panel: rgba(255, 255, 255, 0.58);
+      --wf-canvas: #edf2f8;
+      --wf-canvas-bg:
+        radial-gradient(circle at 14% 18%, rgba(56, 189, 248, 0.16), transparent 42%),
+        radial-gradient(circle at 86% 24%, rgba(167, 139, 250, 0.14), transparent 44%),
+        radial-gradient(circle at 52% 88%, rgba(16, 185, 129, 0.11), transparent 46%),
+        #edf2f8;
+      --wf-card: rgba(255, 255, 255, 0.68);
+      --wf-item: rgba(255, 255, 255, 0.58);
+      --wf-border: rgba(15, 23, 42, 0.1);
+      --wf-border-strong: rgba(15, 23, 42, 0.16);
+      --wf-text: #0f172a;
+      --wf-text-muted: #334155;
+      --wf-muted: #64748b;
+      --wf-active-tab: rgba(255, 255, 255, 0.78);
+      --wf-glass-bg: rgba(255, 255, 255, 0.62);
+      --wf-glass-modal: rgba(255, 255, 255, 0.78);
+      --wf-glass-card: rgba(255, 255, 255, 0.56);
+      --wf-glass-card-hover: rgba(255, 255, 255, 0.84);
+      --wf-glass-border: rgba(255, 255, 255, 0.78);
+      --wf-glass-border-strong: rgba(15, 23, 42, 0.14);
+      --wf-glass-specular: inset 0 1.5px 0 rgba(255, 255, 255, 0.94), inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+      --wf-glass-shadow: 0 16px 42px rgba(15, 23, 42, 0.13), 0 2px 10px rgba(15, 23, 42, 0.06);
+      --wf-glass-shadow-sm: 0 8px 22px rgba(15, 23, 42, 0.09);
+      --wf-glass-backdrop: rgba(15, 23, 42, 0.22);
+    }
+
+    :global(:root[data-wf-style="classic"]) {
       --wf-bg: #f4f6f9;
       --wf-topbar: #ffffff;
       --wf-panel: #f8fafc;
       --wf-canvas: #f8fafc;
+      --wf-canvas-bg: #f8fafc;
       --wf-card: #ffffff;
       --wf-item: #ffffff;
       --wf-border: #e2e8f0;
@@ -1638,6 +2199,72 @@
       --wf-text-muted: #334155;
       --wf-muted: #64748b;
       --wf-active-tab: #e2e8f0;
+      --wf-glass-bg: #f8fafc;
+      --wf-glass-modal: #ffffff;
+      --wf-glass-card: #ffffff;
+      --wf-glass-card-hover: #e2e8f0;
+      --wf-glass-border: #e2e8f0;
+      --wf-glass-border-strong: #cbd5e1;
+      --wf-glass-specular: none;
+      --wf-glass-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+      --wf-glass-shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.06);
+      --wf-glass-backdrop: rgba(15, 23, 42, 0.35);
+    }
+
+    :global(:root[data-wf-style="aurora"]) {
+      --wf-bg: #f2f4ff;
+      --wf-topbar: rgba(255, 255, 255, 0.72);
+      --wf-panel: rgba(248, 249, 255, 0.68);
+      --wf-canvas: #f2f4ff;
+      --wf-canvas-bg:
+        radial-gradient(circle at 12% 14%, rgba(139, 92, 246, 0.2), transparent 40%),
+        radial-gradient(circle at 88% 20%, rgba(6, 182, 212, 0.18), transparent 42%),
+        radial-gradient(circle at 50% 92%, rgba(236, 72, 153, 0.12), transparent 44%),
+        #f2f4ff;
+      --wf-card: rgba(255, 255, 255, 0.66);
+      --wf-item: rgba(255, 255, 255, 0.6);
+      --wf-border: rgba(124, 58, 237, 0.18);
+      --wf-border-strong: rgba(8, 145, 178, 0.28);
+      --wf-text: #1e1b4b;
+      --wf-text-muted: #3730a3;
+      --wf-muted: #64748b;
+      --wf-active-tab: rgba(139, 92, 246, 0.14);
+      --wf-glass-bg: rgba(255, 255, 255, 0.64);
+      --wf-glass-modal: rgba(255, 255, 255, 0.8);
+      --wf-glass-card: rgba(255, 255, 255, 0.62);
+      --wf-glass-card-hover: rgba(236, 254, 255, 0.82);
+      --wf-glass-border: rgba(139, 92, 246, 0.24);
+      --wf-glass-border-strong: rgba(8, 145, 178, 0.36);
+      --wf-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 0 16px rgba(124, 58, 237, 0.08);
+      --wf-glass-shadow: 0 16px 40px rgba(49, 46, 129, 0.13);
+      --wf-glass-shadow-sm: 0 6px 20px rgba(49, 46, 129, 0.08);
+      --wf-glass-backdrop: rgba(30, 27, 75, 0.24);
+    }
+
+    :global(:root[data-wf-style="paper"]) {
+      --wf-bg: #f6f3ed;
+      --wf-topbar: #fbf9f5;
+      --wf-panel: #f4f0e8;
+      --wf-canvas: #f2eee6;
+      --wf-canvas-bg: #f2eee6;
+      --wf-card: #fffdf9;
+      --wf-item: #fffdf9;
+      --wf-border: #dfd8ca;
+      --wf-border-strong: #c9bfad;
+      --wf-text: #2c2823;
+      --wf-text-muted: #514a40;
+      --wf-muted: #7d7466;
+      --wf-active-tab: #e8e1d3;
+      --wf-glass-bg: #f4f0e8;
+      --wf-glass-modal: #fbf9f5;
+      --wf-glass-card: #fffdf9;
+      --wf-glass-card-hover: #efe9dc;
+      --wf-glass-border: #dfd8ca;
+      --wf-glass-border-strong: #c9bfad;
+      --wf-glass-specular: none;
+      --wf-glass-shadow: 0 10px 26px rgba(44, 40, 35, 0.09);
+      --wf-glass-shadow-sm: 0 3px 10px rgba(44, 40, 35, 0.05);
+      --wf-glass-backdrop: rgba(44, 40, 35, 0.28);
     }
   }
 
@@ -1659,60 +2286,63 @@
     flex-direction: row;
     align-items: stretch;
     justify-content: space-between;
-    background: var(--wf-topbar);
-    border-bottom: 1px solid var(--wf-border-strong);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+    background: var(--wf-glass-bg);
+    backdrop-filter: var(--wf-glass-blur);
+    -webkit-backdrop-filter: var(--wf-glass-blur);
+    border-bottom: 1px solid var(--wf-glass-border);
+    box-shadow: var(--wf-glass-shadow-sm), var(--wf-glass-specular);
     padding: 0 8px 0 10px;
-    gap: 10px;
+    gap: 8px;
     z-index: 30;
-    min-height: 68px;
+    min-height: 54px;
   }
   .ribbon-left {
     display: flex;
     flex-direction: column;
     justify-content: center;
     align-items: flex-start;
-    gap: 5px;
-    padding: 6px 8px 6px 0;
+    gap: 3px;
+    padding: 4px 6px 4px 0;
     border-right: 1px solid var(--wf-border);
     flex-shrink: 0;
-    min-width: 190px;
+    min-width: 168px;
   }
   .ribbon-tabs {
     display: flex;
-    gap: 4px;
+    gap: 3px;
   }
   .ribbon-tab {
     background: transparent;
     color: var(--wf-muted);
     border: 1px solid transparent;
-    padding: 5px 10px;
-    border-radius: 6px;
+    padding: 4px 9px;
+    border-radius: 999px;
     cursor: pointer;
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     white-space: nowrap;
-    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
   }
   .ribbon-tab:hover {
     color: var(--wf-text);
-    background: rgba(148, 163, 184, 0.1);
+    background: var(--wf-glass-card);
   }
   .ribbon-tab.active {
-    background: var(--wf-active-tab);
+    background: var(--wf-glass-card-hover);
     color: var(--wf-text);
-    border-color: rgba(59, 130, 246, 0.5);
+    border-color: var(--wf-glass-border-strong);
+    box-shadow: var(--wf-glass-specular), 0 4px 12px rgba(0, 0, 0, 0.12);
     font-weight: 600;
   }
   .ribbon-bar {
     display: flex;
     align-items: stretch;
     justify-content: flex-end;
-    gap: 2px;
-    padding: 5px 2px 2px;
+    gap: 1px;
+    padding: 3px 2px 1px;
     overflow-x: auto;
     flex: 1;
     min-width: 0;
@@ -1722,27 +2352,27 @@
     flex-direction: column;
     align-items: center;
     justify-content: space-between;
-    padding: 0 6px;
-    gap: 3px;
+    padding: 0 4px;
+    gap: 2px;
     flex-shrink: 0;
   }
   .ribbon-group-body {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px;
     flex: 1;
   }
   .ribbon-group-label {
-    font-size: 10px;
+    font-size: 9.5px;
     color: var(--wf-muted);
     letter-spacing: 0.02em;
-    line-height: 1.1;
+    line-height: 1.05;
     user-select: none;
   }
   .ribbon-sep {
     width: 1px;
     align-self: stretch;
-    margin: 2px 3px 14px;
+    margin: 2px 2px 11px;
     background: var(--wf-border);
     flex-shrink: 0;
   }
@@ -1752,23 +2382,24 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 4px;
-    min-width: 58px;
-    height: 52px;
-    padding: 4px 8px;
-    border-radius: 7px;
+    gap: 2px;
+    min-width: 48px;
+    height: 44px;
+    padding: 3px 6px;
+    border-radius: 10px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--wf-text);
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+    transition: background 0.16s ease, border-color 0.16s ease, transform 0.1s ease, box-shadow 0.16s ease;
   }
   .rb-btn-lg:hover {
-    background: var(--wf-active-tab);
-    border-color: var(--wf-border-strong);
+    background: var(--wf-glass-card-hover);
+    border-color: var(--wf-glass-border);
+    box-shadow: var(--wf-glass-specular);
   }
   .rb-btn-lg:active {
     transform: scale(0.96);
@@ -1784,6 +2415,285 @@
   .rb-btn-lg.tone-ai svg { color: #f59e0b; }
   .rb-btn-lg.tone-agy svg { color: #10b981; }
   .rb-btn-lg.tone-danger svg { color: #ef4444; }
+  .rb-btn-lg.tone-style svg { color: #ec4899; }
+  .ribbon-style-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding-left: 6px;
+    border-left: 1px solid var(--wf-border);
+    flex-shrink: 0;
+  }
+  .tb-drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    min-height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--wf-muted);
+    cursor: grab;
+    touch-action: none;
+    flex-shrink: 0;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .tb-drag-handle:hover {
+    background: var(--wf-glass-card-hover);
+    color: var(--wf-text);
+  }
+  .tb-drag-handle:active {
+    cursor: grabbing;
+  }
+  /* Floating Dock Mode (Horizontal) */
+  .ribbon-shell.is-floating {
+    position: fixed;
+    z-index: 60;
+    min-height: 0;
+    max-width: calc(100vw - 16px);
+    padding: 4px 6px;
+    gap: 4px;
+    align-items: center;
+    border: 1px solid var(--wf-glass-border-strong);
+    border-radius: var(--wf-radius-panel, 16px);
+    box-shadow: var(--wf-glass-shadow), var(--wf-glass-specular);
+    background: var(--wf-glass-modal);
+  }
+  .ribbon-shell.is-floating .ribbon-left {
+    flex-direction: row;
+    align-items: center;
+    min-width: 0;
+    padding: 0 4px 0 0;
+    gap: 3px;
+  }
+  .ribbon-shell.is-floating .wf-title-pill {
+    display: none;
+  }
+  .ribbon-shell.is-floating .ribbon-bar {
+    flex: 0 1 auto;
+    justify-content: flex-start;
+    align-items: center;
+    padding: 0;
+    gap: 2px;
+  }
+  .ribbon-shell.is-floating .ribbon-group {
+    padding: 0 1px;
+    gap: 0;
+  }
+  .ribbon-shell.is-floating .ribbon-group-label {
+    display: none;
+  }
+  .ribbon-shell.is-floating .ribbon-sep {
+    margin: 4px 2px;
+    height: 18px;
+    align-self: center;
+  }
+  .ribbon-shell.is-floating .rb-btn-lg {
+    min-width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: 8px;
+    gap: 0;
+  }
+  .ribbon-shell.is-floating .rb-btn-lg svg {
+    width: 15px;
+    height: 15px;
+  }
+  .ribbon-shell.is-floating .rb-btn-lg span:not(.rb-dot) {
+    display: none;
+  }
+  .ribbon-shell.is-floating .rb-stack {
+    flex-direction: row;
+    gap: 1px;
+  }
+  .ribbon-shell.is-floating .rb-btn-sm {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 8px;
+  }
+  .ribbon-shell.is-floating .rb-btn-sm svg {
+    width: 14px;
+    height: 14px;
+  }
+  .ribbon-shell.is-floating .rb-btn-sm span {
+    display: none;
+  }
+  .ribbon-shell.is-floating .ribbon-style-wrap {
+    padding-left: 4px;
+  }
+  .ribbon-shell.is-floating .ribbon-tab {
+    padding: 5px 6px;
+  }
+  .ribbon-shell.is-floating .ribbon-tab span:not(.attention-badge):not(.live-badge) {
+    display: none;
+  }
+  /* Floating Dock Mode (Vertical) */
+  .ribbon-shell.is-floating.is-vertical {
+    flex-direction: column;
+    max-width: none;
+    max-height: calc(100vh - 16px);
+    padding: 6px 4px;
+    gap: 3px;
+    align-items: center;
+  }
+  .ribbon-shell.is-floating.is-vertical .tb-drag-handle {
+    width: 28px;
+    min-height: 16px;
+    transform: rotate(90deg);
+  }
+  .ribbon-shell.is-floating.is-vertical .ribbon-left {
+    flex-direction: column;
+    padding: 0 0 4px 0;
+    border-right: none;
+    border-bottom: 1px solid var(--wf-border);
+  }
+  .ribbon-shell.is-floating.is-vertical .ribbon-tabs {
+    flex-direction: column;
+    align-items: center;
+  }
+  .ribbon-shell.is-floating.is-vertical .ribbon-bar {
+    flex-direction: column;
+    overflow-x: visible;
+    overflow-y: auto;
+    max-height: calc(100vh - 200px);
+    gap: 2px;
+  }
+  .ribbon-shell.is-floating.is-vertical .ribbon-group-body {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ribbon-shell.is-floating.is-vertical .rb-stack {
+    flex-direction: column;
+  }
+  .ribbon-shell.is-floating.is-vertical .ribbon-sep {
+    width: 18px;
+    height: 1px;
+    margin: 2px 0;
+  }
+  .ribbon-shell.is-floating.is-vertical .ribbon-style-wrap {
+    flex-direction: column;
+    padding-left: 0;
+    padding-top: 4px;
+    border-left: none;
+    border-top: 1px solid var(--wf-border);
+  }
+  .ribbon-shell.is-floating.is-vertical .style-popover {
+    top: auto;
+    bottom: 0;
+    right: calc(100% + 10px);
+  }
+  .style-popover {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    width: 228px;
+    padding: 6px;
+    border-radius: var(--wf-radius-panel, 16px);
+    background: var(--wf-glass-modal);
+    backdrop-filter: var(--wf-glass-blur);
+    -webkit-backdrop-filter: var(--wf-glass-blur);
+    border: 1px solid var(--wf-glass-border-strong);
+    box-shadow: var(--wf-glass-shadow), var(--wf-glass-specular);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    z-index: 120;
+  }
+  .style-opt {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--wf-radius-card, 10px);
+    padding: 8px 10px;
+    color: var(--wf-text);
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .style-opt:hover {
+    background: var(--wf-glass-card-hover);
+    border-color: var(--wf-glass-border);
+  }
+  .style-opt.active {
+    background: var(--wf-glass-card-hover);
+    border-color: rgba(59, 130, 246, 0.55);
+  }
+  .style-swatch {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    flex-shrink: 0;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+  }
+  .style-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+  .style-name {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .style-desc {
+    font-size: 10.5px;
+    color: var(--wf-muted);
+    margin-top: 2px;
+    line-height: 1.25;
+  }
+  .style-check {
+    font-size: 12px;
+    font-weight: 700;
+    color: #3b82f6;
+  }
+  .popover-section-label {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--wf-muted);
+    letter-spacing: 0.03em;
+    padding: 4px 8px 2px;
+    user-select: none;
+  }
+  .popover-layout-row {
+    display: flex;
+    gap: 5px;
+    padding: 2px 4px 4px;
+  }
+  .popover-pill {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 6px 8px;
+    border-radius: var(--wf-radius-card, 9px);
+    border: 1px solid var(--wf-glass-border);
+    background: var(--wf-glass-card);
+    color: var(--wf-text);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .popover-pill:hover {
+    background: var(--wf-glass-card-hover);
+    border-color: var(--wf-glass-border-strong);
+  }
+  .popover-sep {
+    height: 1px;
+    background: var(--wf-border);
+    margin: 3px 4px;
+  }
   .rb-btn-lg.active-mcp {
     background: rgba(16, 185, 129, 0.14);
     border-color: rgba(16, 185, 129, 0.45);
@@ -1794,7 +2704,7 @@
     border-color: rgba(59, 130, 246, 0.55);
     color: #60a5fa;
     font-weight: 600;
-    min-width: 58px;
+    min-width: 50px;
   }
   .rb-btn-lg.run-local:hover {
     background: #2563eb;
@@ -1806,20 +2716,20 @@
     border-color: #059669;
     color: #fff;
     font-weight: 600;
-    min-width: 60px;
+    min-width: 50px;
   }
   .rb-btn-lg.run-cta:hover {
     background: #047857;
     border-color: #047857;
   }
   .rb-btn-lg.rb-mini {
-    min-width: 44px;
-    padding: 4px 6px;
+    min-width: 38px;
+    padding: 3px 5px;
   }
   .rb-dot {
     position: absolute;
-    top: 5px;
-    right: 6px;
+    top: 4px;
+    right: 5px;
     width: 6px;
     height: 6px;
     border-radius: 50%;
@@ -1828,20 +2738,20 @@
   .rb-stack {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 1px;
     justify-content: center;
   }
   .rb-btn-sm {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 8px;
+    gap: 4px;
+    height: 21px;
+    padding: 0 6px;
     border-radius: 5px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--wf-text-muted);
-    font-size: 11px;
+    font-size: 10.5px;
     cursor: pointer;
     white-space: nowrap;
     transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
@@ -1877,10 +2787,11 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 10px;
+    padding: 4px 11px;
     border-radius: 999px;
-    background: var(--wf-card);
-    border: 1px solid var(--wf-border);
+    background: var(--wf-glass-card);
+    border: 1px solid var(--wf-glass-border);
+    box-shadow: var(--wf-glass-specular);
     font-size: 12px;
     color: var(--wf-text);
     max-width: 260px;
@@ -1965,15 +2876,28 @@
   }
   .agy-task-card {
     text-align: left;
-    background: rgba(16, 185, 129, 0.08);
-    border: 1px solid rgba(16, 185, 129, 0.35);
-    border-radius: 8px;
-    padding: 8px 10px;
+    background: rgba(16, 185, 129, 0.12);
+    backdrop-filter: var(--wf-glass-blur-sm);
+    -webkit-backdrop-filter: var(--wf-glass-blur-sm);
+    border: 1px solid rgba(16, 185, 129, 0.4);
+    border-radius: 14px;
+    padding: 9px 11px;
     color: var(--wf-text);
     cursor: pointer;
     display: flex;
     flex-direction: column;
     gap: 3px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    transition: transform 0.12s ease, background 0.14s ease;
+  }
+  .agy-task-card:hover {
+    transform: translateY(-1px);
+    background: rgba(16, 185, 129, 0.18);
+  }
+  .agy-task-card.selected {
+    border-color: #3b82f6;
+    background: rgba(59, 130, 246, 0.16);
+    box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.35);
   }
   .agy-task-card.attention {
     background: rgba(245, 158, 11, 0.12);
@@ -2197,14 +3121,17 @@
   }
   .toast {
     position: fixed;
-    top: 52px;
+    top: 76px;
     right: 16px;
     z-index: 50;
-    background: var(--wf-card);
+    background: var(--wf-glass-modal);
+    backdrop-filter: var(--wf-glass-blur-sm);
+    -webkit-backdrop-filter: var(--wf-glass-blur-sm);
     color: var(--wf-text);
-    border: 1px solid var(--wf-border-strong);
-    padding: 8px 14px;
-    border-radius: 8px;
+    border: 1px solid var(--wf-glass-border-strong);
+    box-shadow: var(--wf-glass-shadow-sm), var(--wf-glass-specular);
+    padding: 9px 15px;
+    border-radius: 999px;
     font-size: 12px;
   }
   .toast.err {
@@ -2223,21 +3150,24 @@
   }
   .floating-drawer {
     position: absolute;
-    top: 0;
-    right: 0;
-    bottom: 0;
+    top: 12px;
+    right: 12px;
+    bottom: 12px;
     width: 370px;
     max-width: 90vw;
     z-index: 40;
-    background: var(--wf-panel);
-    border-left: 1px solid var(--wf-border-strong);
+    background: var(--wf-glass-bg);
+    backdrop-filter: var(--wf-glass-blur);
+    -webkit-backdrop-filter: var(--wf-glass-blur);
+    border: 1px solid var(--wf-glass-border);
+    border-radius: var(--wf-radius-panel, 20px);
     padding: 14px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    box-shadow: -10px 0 30px rgba(0, 0, 0, 0.22);
-    animation: slideInRight 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: var(--wf-glass-shadow), var(--wf-glass-specular);
+    animation: slideInRight 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
   @keyframes slideInRight {
     from {
@@ -2251,27 +3181,45 @@
   }
   .runs-layout {
     flex: 1;
+    position: relative;
     display: grid;
     grid-template-columns: 1fr 300px;
     min-height: 0;
+    transition: grid-template-columns 0.18s ease;
+  }
+  .runs-layout .canvas-wrap :global(.svelte-flow) {
+    transition: margin-left 0.22s cubic-bezier(0.16, 1, 0.3, 1), width 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .runs-layout.drawer-open .canvas-wrap :global(.svelte-flow) {
+    margin-left: 296px;
+    width: calc(100% - 296px);
+  }
+  .runs-layout.has-chat {
+    grid-template-columns: 1fr;
+  }
+  .runs-layout.has-chat .canvas-wrap :global(.svelte-flow),
+  .runs-layout.has-chat .right-drawer {
+    display: none;
   }
   .left-drawer {
     position: absolute;
     top: 12px;
     left: 12px;
     bottom: 12px;
-    width: 268px;
+    width: 272px;
     max-width: 82vw;
     z-index: 35;
-    background: var(--wf-panel);
-    border: 1px solid var(--wf-border-strong);
-    border-radius: 12px;
-    padding: 12px;
+    background: var(--wf-glass-bg);
+    backdrop-filter: var(--wf-glass-blur);
+    -webkit-backdrop-filter: var(--wf-glass-blur);
+    border: 1px solid var(--wf-glass-border);
+    border-radius: var(--wf-radius-panel, 20px);
+    padding: 13px;
     display: flex;
     flex-direction: column;
     gap: 10px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
-    transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease;
+    box-shadow: var(--wf-glass-shadow), var(--wf-glass-specular);
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
   }
   .left-drawer.collapsed {
     transform: translateX(calc(-100% - 20px));
@@ -2307,24 +3255,28 @@
   }
   .wf-card {
     text-align: left;
-    background: var(--wf-item);
-    border: 1px solid var(--wf-border);
-    border-radius: 8px;
-    padding: 8px 10px;
+    background: var(--wf-glass-card);
+    border: 1px solid var(--wf-glass-border);
+    border-radius: var(--wf-radius-card, 14px);
+    padding: 9px 11px;
     color: var(--wf-text);
     cursor: pointer;
     display: flex;
     flex-direction: column;
     gap: 4px;
-    transition: border-color 0.14s ease, background 0.14s ease;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
   }
   .wf-card:hover {
-    border-color: var(--wf-border-strong);
-    background: var(--wf-active-tab);
+    border-color: var(--wf-glass-border-strong);
+    background: var(--wf-glass-card-hover);
+    box-shadow: var(--wf-glass-specular), 0 6px 16px rgba(0, 0, 0, 0.14);
+    transform: translateY(-1px);
   }
   .wf-card.selected {
-    border-color: #3b82f6;
-    background: rgba(59, 130, 246, 0.1);
+    border-color: rgba(59, 130, 246, 0.65);
+    background: rgba(59, 130, 246, 0.16);
+    box-shadow: inset 0 1px 0 rgba(147, 197, 253, 0.35), 0 0 0 1px rgba(59, 130, 246, 0.22);
   }
   .wf-card-top {
     display: flex;
@@ -2437,12 +3389,14 @@
     transform: translateY(-50%);
     z-index: 36;
     width: 24px;
-    height: 58px;
+    height: 62px;
     padding: 0;
-    border: 1px solid var(--wf-border-strong);
+    border: 1px solid var(--wf-glass-border);
     border-left: none;
-    border-radius: 0 10px 10px 0;
-    background: var(--wf-panel);
+    border-radius: 0 14px 14px 0;
+    background: var(--wf-glass-bg);
+    backdrop-filter: var(--wf-glass-blur-sm);
+    -webkit-backdrop-filter: var(--wf-glass-blur-sm);
     color: var(--wf-text-muted);
     cursor: pointer;
     display: flex;
@@ -2450,12 +3404,12 @@
     align-items: center;
     justify-content: center;
     gap: 2px;
-    box-shadow: 4px 0 16px rgba(0, 0, 0, 0.22);
+    box-shadow: var(--wf-glass-shadow-sm), var(--wf-glass-specular);
     transition: width 0.14s ease, background 0.14s ease, color 0.14s ease;
   }
   .left-grabber:hover {
-    width: 28px;
-    background: var(--wf-active-tab);
+    width: 29px;
+    background: var(--wf-glass-card-hover);
     color: var(--wf-text);
   }
   .grabber-dots {
@@ -2464,19 +3418,27 @@
     opacity: 0.7;
   }
   .right-drawer {
-    border-left: 1px solid var(--wf-border);
-    background: var(--wf-panel);
-    padding: 12px;
+    border-left: 1px solid var(--wf-glass-border);
+    background: var(--wf-glass-bg);
+    backdrop-filter: var(--wf-glass-blur);
+    -webkit-backdrop-filter: var(--wf-glass-blur);
+    box-shadow: var(--wf-glass-specular);
+    padding: 13px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 10px;
     min-height: 0;
   }
+  .right-drawer.chat-drawer {
+    padding: 0;
+    overflow: hidden;
+    animation: slideInRight 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
   .canvas-wrap {
     position: relative;
     height: 100%;
-    background: var(--wf-canvas);
+    background: var(--wf-canvas-bg, var(--wf-canvas));
   }
   .section-title {
     font-size: 11px;
@@ -2529,14 +3491,15 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .meta-box {
-    background: var(--wf-item);
-    border: 1px solid var(--wf-border);
-    border-radius: 6px;
-    padding: 8px;
+    background: var(--wf-glass-card);
+    border: 1px solid var(--wf-glass-border);
+    border-radius: var(--wf-radius-card, 14px);
+    padding: 10px 11px;
     font-size: 12px;
     display: flex;
     flex-direction: column;
     gap: 4px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   }
   .muted {
     color: var(--wf-muted);
@@ -2544,15 +3507,24 @@
   }
   .run-item {
     text-align: left;
-    background: var(--wf-item);
-    border: 1px solid var(--wf-border);
-    border-radius: 6px;
-    padding: 7px 9px;
+    background: var(--wf-glass-card);
+    border: 1px solid var(--wf-glass-border);
+    border-radius: var(--wf-radius-card, 13px);
+    padding: 8px 10px;
     color: var(--wf-text);
     cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+  }
+  .run-item:hover {
+    background: var(--wf-glass-card-hover);
+    border-color: var(--wf-glass-border-strong);
+    transform: translateY(-1px);
   }
   .run-item.selected {
-    border-color: #3b82f6;
+    border-color: rgba(59, 130, 246, 0.65);
+    background: rgba(59, 130, 246, 0.15);
+    box-shadow: inset 0 1px 0 rgba(147, 197, 253, 0.3);
   }
   .run-top {
     display: flex;
