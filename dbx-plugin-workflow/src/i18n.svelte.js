@@ -128,6 +128,11 @@ const MESSAGES = {
     hcDefaultPrompt: "请确认是否继续执行？",
     hcContextPreview: "查看上游上下文数据",
     hcNotePlaceholder: "可选：填写确认备注...",
+    mrPreviewTab: "预览",
+    mrRawTab: "原文",
+    mrCopyBtn: "复制 Markdown",
+    mrCopiedBtn: "已复制",
+    mrOpenError: "打开报告失败：{err}",
   },
   en: {
     tabEditor: "Workflow Editor",
@@ -243,6 +248,11 @@ const MESSAGES = {
     hcDefaultPrompt: "Please confirm to continue?",
     hcContextPreview: "View upstream context",
     hcNotePlaceholder: "Optional: add a note...",
+    mrPreviewTab: "Preview",
+    mrRawTab: "Raw",
+    mrCopyBtn: "Copy Markdown",
+    mrCopiedBtn: "Copied",
+    mrOpenError: "Failed to open report: {err}",
   },
   ja: {
     tabEditor: "ワークフロー編集",
@@ -358,6 +368,11 @@ const MESSAGES = {
     hcDefaultPrompt: "続行してもよろしいですか？",
     hcContextPreview: "上流コンテキストを表示",
     hcNotePlaceholder: "任意：確認メモを入力...",
+    mrPreviewTab: "プレビュー",
+    mrRawTab: "原文",
+    mrCopyBtn: "Markdown コピー",
+    mrCopiedBtn: "コピー済み",
+    mrOpenError: "レポートを開けませんでした：{err}",
   },
 };
 

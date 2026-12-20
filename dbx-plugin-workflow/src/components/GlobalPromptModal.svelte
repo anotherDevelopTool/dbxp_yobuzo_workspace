@@ -1,6 +1,7 @@
 <script>
   import { tick } from "svelte";
   import { t } from "../i18n.svelte.js";
+  import { renderMarkdown } from "../markdown.js";
 
   let {
     value = "",
@@ -18,112 +19,6 @@
   $effect(() => {
     draft = value || "";
   });
-
-  function escHtml(str) {
-    return str
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
-
-  function renderInline(text) {
-    let s = escHtml(text);
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-    s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-    return s;
-  }
-
-  function renderMarkdown(md) {
-    const lines = (md || "").replace(/\r\n/g, "\n").split("\n");
-    const out = [];
-    let inCode = false;
-    let codeBuf = [];
-    let listType = "";
-
-    const closeList = () => {
-      if (listType) {
-        out.push(`</${listType}>`);
-        listType = "";
-      }
-    };
-
-    for (const line of lines) {
-      if (line.trim().startsWith("```")) {
-        closeList();
-        if (!inCode) {
-          inCode = true;
-          codeBuf = [];
-        } else {
-          out.push(`<pre><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
-          inCode = false;
-        }
-        continue;
-      }
-      if (inCode) {
-        codeBuf.push(line);
-        continue;
-      }
-
-      const trimmed = line.trim();
-      if (!trimmed) {
-        closeList();
-        continue;
-      }
-
-      const heading = trimmed.match(/^(#{1,4})\s+(.+)$/);
-      if (heading) {
-        closeList();
-        const lvl = heading[1].length;
-        out.push(`<h${lvl}>${renderInline(heading[2])}</h${lvl}>`);
-        continue;
-      }
-
-      if (/^---+$/.test(trimmed)) {
-        closeList();
-        out.push("<hr />");
-        continue;
-      }
-
-      if (trimmed.startsWith("> ")) {
-        closeList();
-        out.push(`<blockquote>${renderInline(trimmed.slice(2))}</blockquote>`);
-        continue;
-      }
-
-      const ul = line.match(/^\s*[-*]\s+(.+)$/);
-      if (ul) {
-        if (listType !== "ul") {
-          closeList();
-          listType = "ul";
-          out.push("<ul>");
-        }
-        out.push(`<li>${renderInline(ul[1])}</li>`);
-        continue;
-      }
-
-      const ol = line.match(/^\s*\d+\.\s+(.+)$/);
-      if (ol) {
-        if (listType !== "ol") {
-          closeList();
-          listType = "ol";
-          out.push("<ol>");
-        }
-        out.push(`<li>${renderInline(ol[1])}</li>`);
-        continue;
-      }
-
-      closeList();
-      out.push(`<p>${renderInline(trimmed)}</p>`);
-    }
-
-    if (inCode) {
-      out.push(`<pre><code>${escHtml(codeBuf.join("\n"))}</code></pre>`);
-    }
-    closeList();
-    return out.join("\n");
-  }
 
   let previewHtml = $derived(renderMarkdown(draft));
 
@@ -485,6 +380,25 @@
     background: rgba(245, 158, 11, 0.08);
     border-radius: 0 6px 6px 0;
     color: var(--wf-text-muted);
+  }
+  .md-preview :global(.md-table-wrap) {
+    overflow-x: auto;
+    margin: 8px 0;
+  }
+  .md-preview :global(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .md-preview :global(th),
+  .md-preview :global(td) {
+    border: 1px solid var(--wf-border-strong);
+    padding: 5px 8px;
+    text-align: left;
+  }
+  .md-preview :global(th) {
+    background: var(--wf-card);
+    font-weight: 600;
   }
   .modal-foot {
     display: flex;

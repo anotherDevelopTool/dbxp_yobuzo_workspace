@@ -15,6 +15,7 @@
   import HumanConfirmBar from "./components/HumanConfirmBar.svelte";
   import FlowViewportSync from "./components/FlowViewportSync.svelte";
   import GlobalPromptModal from "./components/GlobalPromptModal.svelte";
+  import MarkdownReportModal from "./components/MarkdownReportModal.svelte";
   import { syncHostLocale, t } from "./i18n.svelte.js";
 
   const nodeTypes = { workflow: WorkflowNode };
@@ -25,6 +26,7 @@
   let detailNodeId = $state("");
   let runModalOpen = $state(false);
   let globalPromptModalOpen = $state(false);
+  let reportModal = $state(null); // { fileName, filePath, content } | null
   let confirmBusy = $state(false);
   let wfDrawerOpen = $state(true);
   let runsDrawerOpen = $state(true);
@@ -674,6 +676,44 @@
     }
   }
 
+  function parseSummarySegments(summary) {
+    const text = String(summary || "");
+    const re = /\[([^\]]+)\]\((file:\/\/[^)\s]+|[A-Za-z]:\\[^)\s]+\.(?:md|markdown)|\/[^)\s]+\.(?:md|markdown))\)|(file:\/\/[^\s)]+\.(?:md|markdown))/gi;
+    const out = [];
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        out.push({ kind: "text", text: text.slice(last, m.index) });
+      }
+      if (m[1] && m[2]) {
+        out.push({ kind: "md_link", label: m[1], target: m[2] });
+      } else if (m[3]) {
+        const clean = m[3];
+        const parts = clean.split(/[\\/]/);
+        out.push({ kind: "md_link", label: parts[parts.length - 1] || clean, target: clean });
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) {
+      out.push({ kind: "text", text: text.slice(last) });
+    }
+    return out;
+  }
+
+  async function openMarkdownReport(targetPath) {
+    try {
+      const res = await invoke("workflow/files/read-markdown", { path: targetPath });
+      reportModal = {
+        fileName: res?.fileName || "report.md",
+        filePath: res?.path || targetPath,
+        content: res?.content || "",
+      };
+    } catch (e) {
+      showToast(t("mrOpenError", { err: String(e?.message || e) }), "error");
+    }
+  }
+
   let selectedNode = $derived(nodes.find((n) => n.id === selectedNodeId) || null);
   let detailNode = $derived(nodes.find((n) => n.id === detailNodeId) || null);
   let parsedInputSchema = $derived.by(() => {
@@ -1203,7 +1243,25 @@
             <div><strong>{t("runIdLabel")}</strong><code>{activeRunDetail.run.runId}</code></div>
             <div><strong>{t("statusLabel")}</strong>{activeRunDetail.run.status}</div>
             {#if activeRunDetail.run.summary}
-              <div><strong>{t("summaryLabel")}</strong>{activeRunDetail.run.summary}</div>
+              <div class="summary-block">
+                <strong>{t("summaryLabel")}</strong>
+                <span class="summary-text">
+                  {#each parseSummarySegments(activeRunDetail.run.summary) as seg}
+                    {#if seg.kind === "md_link"}
+                      <button
+                        type="button"
+                        class="md-link-btn"
+                        onclick={() => openMarkdownReport(seg.target)}
+                        title={seg.target}
+                      >
+                        📄 {seg.label}
+                      </button>
+                    {:else}
+                      {seg.text}
+                    {/if}
+                  {/each}
+                </span>
+              </div>
             {/if}
           </div>
           {#if selectedRunStep}
@@ -1249,6 +1307,15 @@
       onSave={saveGlobalGuidelines}
       onReset={resetGlobalGuidelines}
       onClose={() => (globalPromptModalOpen = false)}
+    />
+  {/if}
+
+  {#if reportModal}
+    <MarkdownReportModal
+      fileName={reportModal.fileName}
+      filePath={reportModal.filePath}
+      content={reportModal.content}
+      onClose={() => (reportModal = null)}
     />
   {/if}
 
@@ -1966,4 +2033,27 @@
     word-break: break-all;
   }
   .err { color: #ef4444; }
+  .summary-block {
+    line-height: 1.5;
+    word-break: break-word;
+  }
+  .md-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    margin: 2px 2px;
+    border-radius: 6px;
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.14);
+    color: #60a5fa;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .md-link-btn:hover {
+    background: rgba(59, 130, 246, 0.24);
+    border-color: #60a5fa;
+  }
 </style>

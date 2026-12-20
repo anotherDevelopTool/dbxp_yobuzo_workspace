@@ -10,6 +10,7 @@ pub const AGENT_EXECUTION_GUIDELINES: &str = "\
 1. 回写 DBX 保障（强制）：\n\
    - 执行工作流前，必须检查当前 MCP 工具集是否已公开写回工具（start_workflow_run、report_workflow_step、finish_workflow_run；保存/修改工作流时需 save_workflow）。\n\
    - 正常情况下：开始前调用 start_workflow_run 获取 runId；跳过 disabled=true 节点（上报 skipped）；每个节点执行前后调用 report_workflow_step 实时上报状态与摘要；全部结束后调用 finish_workflow_run。\n\
+   - 完整报告归档：若本次输出包含详细分析、表格或长报告，请先将其写入本地 .md 文件（Artifact），并在 finish_workflow_run 的 summary 中附带 Markdown 链接（如 `[查看完整报告](file:///C:/path/to/report.md)`），DBX 界面支持点击该链接直接弹窗预览。\n\
    - 异常处理与明确告知：如果因当前 MCP 未公开写回工具（例如仅开放了只读工具）、权限受限或调用报错导致无法回写 DBX，必须在第一时间明确告知用户「无法回写 DBX 及具体原因」，征得用户同意后再决定是否仅在对话中继续执行。\n\
 2. 友好交互规范（强制）：\n\
    - 收集入参、执行 human_confirm 人工确认、或让用户选择数据/模板/分支时，最大限度使用客户端提供的友好交互组件：\n\
@@ -167,7 +168,7 @@ pub fn mcp_tools() -> Value {
                         },
                         "summary": {
                             "type": "string",
-                            "description": "可选：本次运行的总结说明。"
+                            "description": "可选：本次运行的总结说明。若有详细报告，请写入本地 .md 文件并在 summary 中附带 Markdown 链接，例如 `[查看完整报告](file:///C:/path/to/report.md)`。"
                         }
                     },
                     "required": ["runId", "status"]

@@ -1,3 +1,5 @@
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dbx_plugin_sdk::{PluginEmitter, PluginError, PluginHandler, RequestContext};
@@ -32,6 +34,73 @@ fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, PluginError>
 
 fn to_err(msg: String) -> PluginError {
     PluginError::new(-32000, msg)
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn read_markdown_file(raw_path: &str) -> Result<Value, String> {
+    let trimmed = raw_path.trim().trim_matches(|c| c == '"' || c == '\'');
+    let without_scheme = if let Some(rest) = trimmed.strip_prefix("file:///") {
+        let decoded = percent_decode(rest);
+        #[cfg(target_os = "windows")]
+        {
+            decoded.replace('/', "\\")
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            format!("/{decoded}")
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        percent_decode(rest)
+    } else {
+        trimmed.to_string()
+    };
+
+    let path = PathBuf::from(&without_scheme);
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "md" && ext != "markdown" {
+        return Err("仅支持预览 .md / .markdown 文件".to_string());
+    }
+    if !path.is_file() {
+        return Err(format!("文件不存在或无法访问：{without_scheme}"));
+    }
+    let meta = fs::metadata(&path).map_err(|e| format!("读取文件信息失败: {e}"))?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return Err("Markdown 文件超过 2MB 预览限制".to_string());
+    }
+    let content = fs::read_to_string(&path).map_err(|e| format!("读取 Markdown 文件失败: {e}"))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("report.md")
+        .to_string();
+    Ok(json!({
+        "path": path.to_string_lossy().to_string(),
+        "fileName": file_name,
+        "content": content,
+    }))
 }
 
 impl PluginHandler for WorkflowPlugin {
@@ -170,6 +239,10 @@ impl PluginHandler for WorkflowPlugin {
                     .submit_confirm(run_id, node_id, ConfirmDecision { choice, note })
                     .map_err(to_err)?;
                 Ok(json!({ "confirmed": true, "runId": run_id, "nodeId": node_id }))
+            }
+            "workflow/files/read-markdown" => {
+                let path = require_str(&params, "path")?;
+                read_markdown_file(path).map_err(to_err)
             }
             "mcp/tools" => Ok(mcp::mcp_tools()),
             "mcp/call" => Ok(mcp::mcp_call(&self.store, &params)),
