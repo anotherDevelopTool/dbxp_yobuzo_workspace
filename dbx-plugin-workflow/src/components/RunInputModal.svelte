@@ -7,6 +7,7 @@
     inputSchema = {},
     onClose,
     onStart,
+    onStartAgy,
   } = $props();
 
   let values = $state({});
@@ -69,7 +70,14 @@
 
     <footer class="rim-foot">
       <button type="button" class="btn" onclick={onClose}>{t("rimCancel")}</button>
-      <button type="button" class="btn primary" onclick={submit}>{t("rimStart")}</button>
+      <div class="rim-actions">
+        <button type="button" class="btn" onclick={submit}>{t("rimStart")}</button>
+        {#if onStartAgy}
+          <button type="button" class="btn primary" onclick={() => onStartAgy?.({ ...values })}>
+            {t("agyStartBtn")}
+          </button>
+        {/if}
+      </div>
     </footer>
   </form>
 </div>
@@ -152,10 +160,16 @@
   }
   .rim-foot {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
     gap: 8px;
     padding: 10px 16px;
     border-top: 1px solid var(--wf-border);
+  }
+  .rim-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .btn {
     background: var(--wf-active-tab);

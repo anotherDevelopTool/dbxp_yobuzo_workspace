@@ -5,21 +5,27 @@ use std::sync::Arc;
 use dbx_plugin_sdk::{PluginEmitter, PluginError, PluginHandler, RequestContext};
 use serde_json::{json, Value};
 
+use crate::agy::{self, AgyManager, AgySettings};
 use crate::db::WorkflowStore;
 use crate::discovery;
 use crate::mcp;
 use crate::runner::{ConfirmDecision, LocalRunner};
+use crate::web::{BrowserServer, SharedCore};
 
 pub struct WorkflowPlugin {
     store: Arc<WorkflowStore>,
-    runner: LocalRunner,
+    runner: Arc<LocalRunner>,
+    agy: Arc<AgyManager>,
+    browser: BrowserServer,
 }
 
 impl WorkflowPlugin {
     pub fn new() -> Result<Self, String> {
         let store = Arc::new(WorkflowStore::open()?);
-        let runner = LocalRunner::new(Arc::clone(&store));
-        Ok(Self { store, runner })
+        let runner = Arc::new(LocalRunner::new(Arc::clone(&store)));
+        let agy = Arc::new(AgyManager::new(Arc::clone(&store)));
+        let browser = BrowserServer::new();
+        Ok(Self { store, runner, agy, browser })
     }
 }
 
@@ -56,7 +62,7 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn read_markdown_file(raw_path: &str) -> Result<Value, String> {
+pub fn read_markdown_file(raw_path: &str) -> Result<Value, String> {
     let trimmed = raw_path.trim().trim_matches(|c| c == '"' || c == '\'');
     let without_scheme = if let Some(rest) = trimmed.strip_prefix("file:///") {
         let decoded = percent_decode(rest);
@@ -243,6 +249,62 @@ impl PluginHandler for WorkflowPlugin {
             "workflow/files/read-markdown" => {
                 let path = require_str(&params, "path")?;
                 read_markdown_file(path).map_err(to_err)
+            }
+            "workflow/agy/settings/get" => {
+                let settings = self.agy.load_settings().map_err(to_err)?;
+                Ok(json!({
+                    "settings": settings,
+                    "detectedCliPath": agy::detect_agy_cli()
+                }))
+            }
+            "workflow/agy/settings/save" => {
+                let raw = params
+                    .get("settings")
+                    .cloned()
+                    .unwrap_or_else(|| params.clone());
+                let parsed: AgySettings = serde_json::from_value(raw)
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid settings: {e}")))?;
+                let saved = self.agy.save_settings(parsed).map_err(to_err)?;
+                Ok(json!({
+                    "settings": saved,
+                    "detectedCliPath": agy::detect_agy_cli()
+                }))
+            }
+            "workflow/agy/start" => {
+                let wf_id = require_str(&params, "workflowId")?;
+                let inputs = params.get("inputs").cloned().unwrap_or_else(|| json!({}));
+                let sess = self.agy.start_workflow_session(wf_id, inputs).map_err(to_err)?;
+                Ok(json!({ "session": sess }))
+            }
+            "workflow/agy/list" => {
+                let sessions = self.agy.list_sessions();
+                Ok(json!({ "sessions": sessions }))
+            }
+            "workflow/agy/get" => {
+                let sid = require_str(&params, "sessionId")?;
+                let sess = self.agy.get_session(sid);
+                Ok(json!({ "session": sess }))
+            }
+            "workflow/agy/send" => {
+                let sid = require_str(&params, "sessionId")?;
+                let text = require_str(&params, "text")?;
+                let sess = self.agy.send_user_message(sid, text).map_err(to_err)?;
+                Ok(json!({ "session": sess }))
+            }
+            "workflow/agy/stop" => {
+                let sid = require_str(&params, "sessionId")?;
+                let sess = self.agy.stop_session(sid).map_err(to_err)?;
+                Ok(json!({ "session": sess }))
+            }
+            "workflow/ui/open-browser" => {
+                let core = Arc::new(SharedCore {
+                    store: Arc::clone(&self.store),
+                    runner: Arc::clone(&self.runner),
+                    agy: Arc::clone(&self.agy),
+                });
+                self.browser
+                    .ensure_started_and_open(core)
+                    .map_err(to_err)
             }
             "mcp/tools" => Ok(mcp::mcp_tools()),
             "mcp/call" => Ok(mcp::mcp_call(&self.store, &params)),

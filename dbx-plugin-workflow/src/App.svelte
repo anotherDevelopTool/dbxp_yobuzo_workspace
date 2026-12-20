@@ -16,6 +16,8 @@
   import FlowViewportSync from "./components/FlowViewportSync.svelte";
   import GlobalPromptModal from "./components/GlobalPromptModal.svelte";
   import MarkdownReportModal from "./components/MarkdownReportModal.svelte";
+  import AgySettingsModal from "./components/AgySettingsModal.svelte";
+  import AgyChatModal from "./components/AgyChatModal.svelte";
   import { syncHostLocale, t } from "./i18n.svelte.js";
 
   const nodeTypes = { workflow: WorkflowNode };
@@ -27,6 +29,13 @@
   let runModalOpen = $state(false);
   let globalPromptModalOpen = $state(false);
   let reportModal = $state(null); // { fileName, filePath, content } | null
+  let agySettingsOpen = $state(false);
+  let agySettings = $state({});
+  let agyDetectedCliPath = $state("");
+  let agySessions = $state([]);
+  let activeAgySessionId = $state("");
+  let activeAgySession = $state(null);
+  let agySending = $state(false);
   let confirmBusy = $state(false);
   let wfDrawerOpen = $state(true);
   let runsDrawerOpen = $state(true);
@@ -279,17 +288,22 @@
 
   async function refreshAll() {
     try {
-      const [wfRes, toolRes, runRes, settingsRes] = await Promise.all([
+      const [wfRes, toolRes, runRes, settingsRes, agySetRes, agyListRes] = await Promise.all([
         invoke("workflow/list"),
         invoke("workflow/tools/available"),
         invoke("workflow/runs/list", { limit: 50 }),
         invoke("workflow/settings/get"),
+        invoke("workflow/agy/settings/get"),
+        invoke("workflow/agy/list"),
       ]);
       workflows = wfRes.workflows || [];
       availableTools = toolRes.tools || [];
       runs = runRes.runs || [];
       globalAgentGuidelines = settingsRes?.agentExecutionGuidelines || "";
       globalGuidelinesIsCustom = Boolean(settingsRes?.isCustom);
+      agySettings = agySetRes?.settings || {};
+      agyDetectedCliPath = agySetRes?.detectedCliPath || "";
+      agySessions = agyListRes?.sessions || [];
 
       if (!activeWorkflowId && workflows.length > 0) {
         loadWorkflowIntoEditor(workflows[0]);
@@ -328,10 +342,18 @@
 
   async function pollActiveRuns() {
     try {
-      const runRes = await invoke("workflow/runs/list", { limit: 50 });
+      const [runRes, agyListRes] = await Promise.all([
+        invoke("workflow/runs/list", { limit: 50 }),
+        invoke("workflow/agy/list"),
+      ]);
       runs = runRes.runs || [];
+      agySessions = agyListRes?.sessions || [];
       if (mode === "runs" && activeRunId) {
         await selectRun(activeRunId);
+      }
+      if (activeAgySessionId) {
+        const sRes = await invoke("workflow/agy/get", { sessionId: activeAgySessionId });
+        if (sRes?.session) activeAgySession = sRes.session;
       }
     } catch {
       // ignore background poll errors
@@ -714,6 +736,100 @@
     }
   }
 
+  async function saveAgySettings(nextSettings) {
+    try {
+      const res = await invoke("workflow/agy/settings/save", { settings: nextSettings });
+      agySettings = res?.settings || {};
+      agyDetectedCliPath = res?.detectedCliPath || agyDetectedCliPath;
+      showToast(t("agySavedToast"), "ok");
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    }
+  }
+
+  async function startAgyExecution(inputs) {
+    runModalOpen = false;
+    const savedOk = await saveCurrentWorkflow();
+    if (!savedOk || !activeWorkflowId) return;
+    try {
+      const res = await invoke("workflow/agy/start", {
+        workflowId: activeWorkflowId,
+        inputs,
+      });
+      const sess = res?.session;
+      if (sess) {
+        agySessions = [sess, ...agySessions.filter((s) => s.sessionId !== sess.sessionId)];
+        activeAgySessionId = sess.sessionId;
+        activeAgySession = sess;
+        mode = "runs";
+        runsDrawerOpen = true;
+        showToast(t("agyStartedToast", { id: sess.sessionId }), "ok");
+      }
+    } catch (e) {
+      showToast(t("agyStartFailed", { err: String(e?.message || e) }), "error");
+    }
+  }
+
+  async function openAgyChat(sessionId) {
+    activeAgySessionId = sessionId;
+    try {
+      const res = await invoke("workflow/agy/get", { sessionId });
+      activeAgySession = res?.session || null;
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    }
+  }
+
+  async function sendAgyMessage(sessionId, text) {
+    agySending = true;
+    try {
+      const res = await invoke("workflow/agy/send", { sessionId, text });
+      if (res?.session) {
+        activeAgySession = res.session;
+        agySessions = agySessions.map((s) => (s.sessionId === sessionId ? res.session : s));
+      }
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    } finally {
+      agySending = false;
+    }
+  }
+
+  async function stopAgySession(sessionId) {
+    try {
+      const res = await invoke("workflow/agy/stop", { sessionId });
+      if (res?.session) {
+        activeAgySession = res.session;
+        agySessions = agySessions.map((s) => (s.sessionId === sessionId ? res.session : s));
+      }
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    }
+  }
+
+  async function openInBrowser() {
+    try {
+      const res = await invoke("workflow/ui/open-browser");
+      if (res?.opened && res?.url) {
+        showToast(t("openBrowserToast", { url: res.url }), "ok");
+      } else if (res?.message) {
+        showToast(res.message, "ok");
+      }
+    } catch (e) {
+      showToast(String(e?.message || e), "error");
+    }
+  }
+
+  function getDefaultInputs() {
+    const defaults = {};
+    for (const [k, meta] of Object.entries(parsedInputSchema || {})) {
+      if (meta?.default !== undefined) defaults[k] = meta.default;
+    }
+    return defaults;
+  }
+
+  let agyAttentionCount = $derived(agySessions.filter((s) => s.needsAttention).length);
+
   let selectedNode = $derived(nodes.find((n) => n.id === selectedNodeId) || null);
   let detailNode = $derived(nodes.find((n) => n.id === detailNodeId) || null);
   let parsedInputSchema = $derived.by(() => {
@@ -741,6 +857,29 @@
     pollTimer = setInterval(pollActiveRuns, 1000);
   });
 
+  // When the Agy chat modal is open, poll that active session faster (350ms) for live streaming echo.
+  $effect(() => {
+    const sid = activeAgySessionId;
+    if (!sid) return;
+    let cancelled = false;
+    const fastTimer = setInterval(async () => {
+      if (cancelled) return;
+      try {
+        const sRes = await invoke("workflow/agy/get", { sessionId: sid });
+        if (!cancelled && sRes?.session) {
+          activeAgySession = sRes.session;
+          agySessions = agySessions.map((s) => (s.sessionId === sid ? sRes.session : s));
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearInterval(fastTimer);
+    };
+  });
+
   onDestroy(() => {
     stopLocaleSync();
     clearInterval(pollTimer);
@@ -748,17 +887,20 @@
 </script>
 
 <div class="shell">
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="tabs">
-        <button class:active={mode === "editor"} onclick={() => { mode = "editor"; wfDrawerOpen = true; }} title={t("tabEditor")}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M6 9v3a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9"/><path d="M12 13v2"/></svg>
+  <header class="ribbon-shell">
+    <!-- Left: Tabs + active workflow pill -->
+    <div class="ribbon-left">
+      <div class="ribbon-tabs">
+        <button class="ribbon-tab" class:active={mode === "editor"} onclick={() => { mode = "editor"; wfDrawerOpen = true; }} title={t("tabEditor")}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="15" width="6" height="6" rx="1"/><path d="M6 9v3a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9"/><path d="M12 13v2"/></svg>
           <span>{t("tabEditor")}</span>
         </button>
-        <button class:active={mode === "runs"} onclick={() => { mode = "runs"; runsDrawerOpen = true; pollActiveRuns(); }} title={t("tabRuns")}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <button class="ribbon-tab" class:active={mode === "runs"} onclick={() => { mode = "runs"; runsDrawerOpen = true; pollActiveRuns(); }} title={t("tabRuns")}>
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
           <span>{t("tabRuns")}</span>
-          {#if runs.some((r) => r.status === "running")}
+          {#if agyAttentionCount > 0}
+            <span class="attention-badge">{t("agyBadgeWaiting", { count: agyAttentionCount })}</span>
+          {:else if runs.some((r) => r.status === "running") || agySessions.some((s) => s.status === "running")}
             <span class="live-badge">{t("liveRunning")}</span>
           {/if}
         </button>
@@ -771,87 +913,170 @@
       {/if}
     </div>
 
-    {#if mode === "editor"}
-      <div class="toolbar-actions">
-        <div class="tool-group">
-          <button class="icon-btn tone-new" onclick={createNewWorkflow} data-tip={t("newWfTip")} aria-label={t("newWfTip")}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
-          </button>
-          <button
-            class="icon-btn tone-node"
-            class:active={rightPanel === "picker"}
-            onclick={() => { pendingSource = null; rightPanel = rightPanel === "picker" ? "none" : "picker"; }}
-            data-tip={t("addNodeTip")}
-            aria-label={t("addNodeTip")}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="12" height="12" rx="3"/><path d="M19 14v6"/><path d="M16 17h6"/></svg>
-          </button>
+    <!-- Right: Excel-style Ribbon Groups aligned with tab area -->
+    <div class="ribbon-bar">
+      {#if mode === "editor"}
+        <!-- Group: File -->
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button type="button" class="rb-btn-lg tone-new" onclick={createNewWorkflow} title={t("newWfTip")}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
+              <span>{t("rbNew")}</span>
+            </button>
+            <button type="button" class="rb-btn-lg tone-save" onclick={saveCurrentWorkflow} title={t("saveWfTip")}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+              <span>{t("rbSave")}</span>
+            </button>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupFile")}</div>
         </div>
 
-        <span class="tool-divider"></span>
+        <span class="ribbon-sep"></span>
 
-        <div class="tool-group">
-          <button
-            class="icon-btn tone-settings"
-            class:active={rightPanel === "workflow"}
-            onclick={() => (rightPanel = rightPanel === "workflow" ? "none" : "workflow")}
-            data-tip={t("wfSettingsTip")}
-            aria-label={t("wfSettingsTip")}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--wf-card)"/><circle cx="15" cy="12" r="2" fill="var(--wf-card)"/><circle cx="10" cy="18" r="2" fill="var(--wf-card)"/></svg>
-          </button>
-          <button
-            class="icon-btn tone-ai"
-            class:active={globalPromptModalOpen}
-            onclick={() => (globalPromptModalOpen = true)}
-            data-tip={t("globalPromptTip")}
-            aria-label={t("globalPromptTip")}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-            {#if globalGuidelinesIsCustom}
-              <span class="mcp-dot"></span>
+        <!-- Group: Design -->
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button
+              type="button"
+              class="rb-btn-lg tone-node"
+              class:active={rightPanel === "picker"}
+              onclick={() => { pendingSource = null; rightPanel = rightPanel === "picker" ? "none" : "picker"; }}
+              title={t("addNodeTip")}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="12" height="12" rx="3"/><path d="M19 14v6"/><path d="M16 17h6"/></svg>
+              <span>{t("rbAddNode")}</span>
+            </button>
+            <button
+              type="button"
+              class="rb-btn-lg tone-settings"
+              class:active={rightPanel === "workflow"}
+              onclick={() => (rightPanel = rightPanel === "workflow" ? "none" : "workflow")}
+              title={t("wfSettingsTip")}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--wf-topbar)"/><circle cx="15" cy="12" r="2" fill="var(--wf-topbar)"/><circle cx="10" cy="18" r="2" fill="var(--wf-topbar)"/></svg>
+              <span>{t("rbSettings")}</span>
+            </button>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupDesign")}</div>
+        </div>
+
+        <span class="ribbon-sep"></span>
+
+        <!-- Group: AI & Agent -->
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button
+              type="button"
+              class="rb-btn-lg tone-ai"
+              class:active={globalPromptModalOpen}
+              onclick={() => (globalPromptModalOpen = true)}
+              title={t("globalPromptTip")}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span>{t("rbGlobalPrompt")}</span>
+              {#if globalGuidelinesIsCustom}
+                <span class="rb-dot"></span>
+              {/if}
+            </button>
+            <div class="rb-stack">
+              <button type="button" class="rb-btn-sm tone-ai" onclick={copyAiExecutionPrompt} title={t("copyPromptTip")}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+                <span>{t("rbCopyPrompt")}</span>
+              </button>
+              <button type="button" class="rb-btn-sm tone-agy" class:active={agySettingsOpen} onclick={() => (agySettingsOpen = true)} title={t("agySettingsTip")}>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span>{t("rbAgyEnv")}</span>
+              </button>
+            </div>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupAi")}</div>
+        </div>
+
+        <span class="ribbon-sep"></span>
+
+        <!-- Group: Publish -->
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button
+              type="button"
+              class="rb-btn-lg"
+              class:active-mcp={wfPublished}
+              onclick={() => (wfPublished = !wfPublished)}
+              title={wfPublished ? t("mcpOnTip") : t("mcpOffTip")}
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              <span>{t("rbMcp")}</span>
+              {#if wfPublished}
+                <span class="rb-dot"></span>
+              {/if}
+            </button>
+            <button type="button" class="rb-btn-lg tone-new" onclick={openInBrowser} title={t("openBrowserTip")}>
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span>{t("rbOpenBrowser")}</span>
+            </button>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupPublish")}</div>
+        </div>
+
+        <span class="ribbon-sep"></span>
+
+        <!-- Group: Run (direct 1-click Local & Agy buttons) -->
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button type="button" class="rb-btn-lg run-local" onclick={() => startLocalExecution(getDefaultInputs())} title={t("rimStart")}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <span>{t("rbRunLocal")}</span>
+            </button>
+            <button type="button" class="rb-btn-lg run-cta" onclick={() => startAgyExecution(getDefaultInputs())} title={t("agyStartBtn")}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span>{t("rbRunAgy")}</span>
+            </button>
+            <button type="button" class="rb-btn-lg tone-settings rb-mini" onclick={() => (runModalOpen = true)} title={t("runWfTip")}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.42 1.15H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              <span>{t("rbRunParams")}</span>
+            </button>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupRun")}</div>
+        </div>
+      {:else}
+        <!-- Monitor Ribbon -->
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button type="button" class="rb-btn-lg tone-new" onclick={pollActiveRuns} title={t("refreshRunsTip")}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              <span>{t("rbRefresh")}</span>
+            </button>
+            {#if activeRunDetail?.run?.status === "running"}
+              <button type="button" class="rb-btn-lg tone-danger" onclick={terminateActiveRun} title={t("stopRunTip")}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                <span>{t("rbStop")}</span>
+              </button>
             {/if}
-          </button>
-          <button class="icon-btn tone-ai" onclick={copyAiExecutionPrompt} data-tip={t("copyPromptTip")} aria-label={t("copyPromptTip")}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
-          </button>
-          <button
-            class="icon-btn"
-            class:active-mcp={wfPublished}
-            onclick={() => (wfPublished = !wfPublished)}
-            data-tip={wfPublished ? t("mcpOnTip") : t("mcpOffTip")}
-            aria-label={wfPublished ? t("mcpOnTip") : t("mcpOffTip")}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-            {#if wfPublished}
-              <span class="mcp-dot"></span>
-            {/if}
-          </button>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupMonitor")}</div>
         </div>
 
-        <span class="tool-divider"></span>
+        <span class="ribbon-sep"></span>
 
-        <div class="tool-group">
-          <button class="icon-btn primary" onclick={saveCurrentWorkflow} data-tip={t("saveWfTip")} aria-label={t("saveWfTip")}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-          </button>
-          <button class="icon-btn run-btn" onclick={() => (runModalOpen = true)} data-tip={t("runWfTip")} aria-label={t("runWfTip")}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-          </button>
+        <div class="ribbon-group">
+          <div class="ribbon-group-body">
+            <button type="button" class="rb-btn-lg tone-agy" class:active={agySettingsOpen} onclick={() => (agySettingsOpen = true)} title={t("agySettingsTip")}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              <span>{t("rbAgyEnv")}</span>
+            </button>
+            <button type="button" class="rb-btn-lg tone-ai" class:active={globalPromptModalOpen} onclick={() => (globalPromptModalOpen = true)} title={t("globalPromptTip")}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+              <span>{t("rbGlobalPrompt")}</span>
+            </button>
+            <button type="button" class="rb-btn-lg tone-new" onclick={openInBrowser} title={t("openBrowserTip")}>
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              <span>{t("rbOpenBrowser")}</span>
+            </button>
+          </div>
+          <div class="ribbon-group-label">{t("rbGroupEnv")}</div>
         </div>
-      </div>
-    {:else}
-      <div class="toolbar-actions">
-        <button class="icon-btn tone-new" onclick={pollActiveRuns} data-tip={t("refreshRunsTip")} aria-label={t("refreshRunsTip")}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-        </button>
-        {#if activeRunDetail?.run?.status === "running"}
-          <button class="icon-btn danger" onclick={terminateActiveRun} data-tip={t("stopRunTip")} aria-label={t("stopRunTip")}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-          </button>
-        {/if}
-      </div>
-    {/if}
+      {/if}
+    </div>
   </header>
 
   {#if toast}
@@ -1178,6 +1403,31 @@
             </button>
           </div>
           <div class="left-list">
+            {#if agySessions.length > 0}
+              <div class="drawer-subhead">{t("agyTasksSection", { count: agySessions.length })}</div>
+              {#each agySessions as sess (sess.sessionId)}
+                <button
+                  type="button"
+                  class="agy-task-card"
+                  class:attention={sess.needsAttention}
+                  onclick={() => openAgyChat(sess.sessionId)}
+                >
+                  <div class="run-top">
+                    <span class="run-name">{sess.workflowName}</span>
+                    {#if sess.needsAttention}
+                      <span class="task-badge attention">{t("agyNeedHumanBadge")}</span>
+                    {:else}
+                      <span class="run-status {sess.status}">{sess.status}</span>
+                    {/if}
+                  </div>
+                  {#if sess.lastMessagePreview}
+                    <div class="agy-preview">{sess.lastMessagePreview}</div>
+                  {/if}
+                  <div class="run-sub">{sess.sessionId} · {new Date(sess.updatedAt).toLocaleTimeString()}</div>
+                </button>
+              {/each}
+              <div class="settings-sep" style="margin: 6px 0;"></div>
+            {/if}
             {#each runs as r}
               <div
                 class="run-item"
@@ -1297,6 +1547,29 @@
       inputSchema={parsedInputSchema}
       onClose={() => (runModalOpen = false)}
       onStart={startLocalExecution}
+      onStartAgy={startAgyExecution}
+    />
+  {/if}
+
+  {#if agySettingsOpen}
+    <AgySettingsModal
+      settings={agySettings}
+      detectedCliPath={agyDetectedCliPath}
+      onSave={saveAgySettings}
+      onClose={() => (agySettingsOpen = false)}
+    />
+  {/if}
+
+  {#if activeAgySession}
+    <AgyChatModal
+      session={activeAgySession}
+      sending={agySending}
+      onSend={sendAgyMessage}
+      onStop={stopAgySession}
+      onClose={() => {
+        activeAgySessionId = "";
+        activeAgySession = null;
+      }}
     />
   {/if}
 
@@ -1381,6 +1654,210 @@
     flex-direction: column;
     height: 100vh;
   }
+  .ribbon-shell {
+    display: flex;
+    flex-direction: row;
+    align-items: stretch;
+    justify-content: space-between;
+    background: var(--wf-topbar);
+    border-bottom: 1px solid var(--wf-border-strong);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+    padding: 0 8px 0 10px;
+    gap: 10px;
+    z-index: 30;
+    min-height: 68px;
+  }
+  .ribbon-left {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 6px 8px 6px 0;
+    border-right: 1px solid var(--wf-border);
+    flex-shrink: 0;
+    min-width: 190px;
+  }
+  .ribbon-tabs {
+    display: flex;
+    gap: 4px;
+  }
+  .ribbon-tab {
+    background: transparent;
+    color: var(--wf-muted);
+    border: 1px solid transparent;
+    padding: 5px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+  .ribbon-tab:hover {
+    color: var(--wf-text);
+    background: rgba(148, 163, 184, 0.1);
+  }
+  .ribbon-tab.active {
+    background: var(--wf-active-tab);
+    color: var(--wf-text);
+    border-color: rgba(59, 130, 246, 0.5);
+    font-weight: 600;
+  }
+  .ribbon-bar {
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-end;
+    gap: 2px;
+    padding: 5px 2px 2px;
+    overflow-x: auto;
+    flex: 1;
+    min-width: 0;
+  }
+  .ribbon-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 6px;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+  .ribbon-group-body {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+  }
+  .ribbon-group-label {
+    font-size: 10px;
+    color: var(--wf-muted);
+    letter-spacing: 0.02em;
+    line-height: 1.1;
+    user-select: none;
+  }
+  .ribbon-sep {
+    width: 1px;
+    align-self: stretch;
+    margin: 2px 3px 14px;
+    background: var(--wf-border);
+    flex-shrink: 0;
+  }
+  .rb-btn-lg {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-width: 58px;
+    height: 52px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--wf-text);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+  }
+  .rb-btn-lg:hover {
+    background: var(--wf-active-tab);
+    border-color: var(--wf-border-strong);
+  }
+  .rb-btn-lg:active {
+    transform: scale(0.96);
+  }
+  .rb-btn-lg.active {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(59, 130, 246, 0.5);
+  }
+  .rb-btn-lg.tone-new svg { color: #38bdf8; }
+  .rb-btn-lg.tone-save svg { color: #3b82f6; }
+  .rb-btn-lg.tone-node svg { color: #a78bfa; }
+  .rb-btn-lg.tone-settings svg { color: #94a3b8; }
+  .rb-btn-lg.tone-ai svg { color: #f59e0b; }
+  .rb-btn-lg.tone-agy svg { color: #10b981; }
+  .rb-btn-lg.tone-danger svg { color: #ef4444; }
+  .rb-btn-lg.active-mcp {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #34d399;
+  }
+  .rb-btn-lg.run-local {
+    background: rgba(37, 99, 235, 0.16);
+    border-color: rgba(59, 130, 246, 0.55);
+    color: #60a5fa;
+    font-weight: 600;
+    min-width: 58px;
+  }
+  .rb-btn-lg.run-local:hover {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+  }
+  .rb-btn-lg.run-cta {
+    background: #059669;
+    border-color: #059669;
+    color: #fff;
+    font-weight: 600;
+    min-width: 60px;
+  }
+  .rb-btn-lg.run-cta:hover {
+    background: #047857;
+    border-color: #047857;
+  }
+  .rb-btn-lg.rb-mini {
+    min-width: 44px;
+    padding: 4px 6px;
+  }
+  .rb-dot {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #10b981;
+  }
+  .rb-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    justify-content: center;
+  }
+  .rb-btn-sm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--wf-text-muted);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  }
+  .rb-btn-sm:hover {
+    background: var(--wf-active-tab);
+    border-color: var(--wf-border);
+    color: var(--wf-text);
+  }
+  .rb-btn-sm.tone-ai svg { color: #f59e0b; }
+  .rb-btn-sm.tone-agy svg { color: #10b981; }
+  .rb-btn-sm.active {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: var(--wf-text);
+  }
   .topbar {
     display: flex;
     align-items: center;
@@ -1456,6 +1933,67 @@
     font-size: 10px;
     padding: 1px 6px;
     border-radius: 999px;
+  }
+  .attention-badge {
+    background: #f59e0b;
+    color: #111827;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    animation: badgePulse 1.5s infinite ease-in-out;
+  }
+  @keyframes badgePulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.65; }
+  }
+  .icon-btn.tone-agy {
+    color: #10b981;
+  }
+  .icon-btn.tone-agy:hover,
+  .icon-btn.tone-agy.active {
+    background: rgba(16, 185, 129, 0.15);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #34d399;
+  }
+  .drawer-subhead {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--wf-muted);
+    letter-spacing: 0.02em;
+    padding: 2px 2px 0;
+  }
+  .agy-task-card {
+    text-align: left;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    border-radius: 8px;
+    padding: 8px 10px;
+    color: var(--wf-text);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .agy-task-card.attention {
+    background: rgba(245, 158, 11, 0.12);
+    border-color: #f59e0b;
+    box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+  }
+  .task-badge.attention {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #f59e0b;
+    color: #111827;
+  }
+  .agy-preview {
+    font-size: 11px;
+    color: var(--wf-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .toolbar-actions {
     display: flex;
@@ -1799,6 +2337,24 @@
     align-items: center;
     gap: 5px;
     flex-shrink: 0;
+  }
+  .card-run-btn {
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    background: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+    border-radius: 5px;
+    padding: 2px 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .card-run-btn:hover {
+    background: #059669;
+    border-color: #059669;
+    color: #fff;
   }
   .card-del-btn {
     border: 1px solid transparent;

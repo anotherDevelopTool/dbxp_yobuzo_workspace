@@ -1,8 +1,10 @@
+mod agy;
 mod db;
 mod discovery;
 mod mcp;
 mod plugin;
 mod runner;
+mod web;
 
 use dbx_plugin_sdk::{PluginMetadata, PluginServer};
 use plugin::WorkflowPlugin;
