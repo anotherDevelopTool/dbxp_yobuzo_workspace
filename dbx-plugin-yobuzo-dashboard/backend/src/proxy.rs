@@ -212,6 +212,7 @@ fn ensure_internal_upstream(
         remote_host: params.remote_host.clone(),
         remote_port: params.remote_port,
         local_port: next_port,
+        document_name: params.document_name.clone(),
     };
 
     push_log(
@@ -343,14 +344,16 @@ impl ProxyManager {
         if proxy_port == 0 {
             return Err(PluginError::new(-32602, "代理端口不能为 0"));
         }
+        let (doc_name, _) = crate::ssm::resolve_ssm_document(&params);
         if params.profile.trim().is_empty()
             || params.region.trim().is_empty()
             || params.target.trim().is_empty()
-            || params.remote_host.trim().is_empty()
+            || (doc_name == "AWS-StartPortForwardingSessionToRemoteHost"
+                && params.remote_host.trim().is_empty())
         {
             return Err(PluginError::new(
                 -32602,
-                "目标隧道的 Profile、Region、Target、Remote Host 不能为空",
+                "目标隧道的 Profile、Region、Target（以及远端转发时的 Remote Host）不能为空",
             ));
         }
 

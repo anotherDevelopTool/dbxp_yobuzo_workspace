@@ -1,4 +1,6 @@
 <script>
+  import { t } from "../lib/i18n.svelte.js";
+
   let {
     open = false,
     configPath = "",
@@ -29,14 +31,14 @@
       onclick={(e) => e.stopPropagation()}
     >
       <div class="modal-header">
-        <h3>外部 YAML 配置与 Layout 定制</h3>
-        <button class="btn btn-ghost btn-sm" onclick={onClose}>关闭</button>
+        <h3>{t("cfgModalTitle")}</h3>
+        <button class="btn btn-ghost btn-sm" onclick={onClose}>{t("cfgClose")}</button>
       </div>
 
       <div class="modal-body">
         <div class="path-row">
           <label class="field field-wide">
-            <span>当前配置文件路径（可指定外部任意 .yaml 文件路径）</span>
+            <span>{t("cfgPathLabel")}</span>
             <div class="path-input-group">
               <input class="input" bind:value={draftPath} />
               <button
@@ -44,34 +46,33 @@
                 onclick={() => onSetPath(draftPath)}
                 disabled={saving}
               >
-                切换路径
+                {t("cfgSwitchPath")}
               </button>
               <button
                 class="btn btn-ghost btn-sm"
                 onclick={() => onSetPath("")}
                 disabled={saving}
-                title="恢复默认配置文件路径"
               >
-                恢复默认
+                {t("cfgResetPath")}
               </button>
             </div>
           </label>
         </div>
 
         <label class="field">
-          <span>YAML 内容（修改 <code>layout</code> 可实时调整模块顺序、列宽 <code>colSpan</code> 与显示隐藏）</span>
+          <span>{t("cfgContentLabel")}</span>
           <textarea class="yaml-editor" bind:value={draftYaml} spellcheck="false"></textarea>
         </label>
       </div>
 
       <div class="modal-footer">
-        <button class="btn btn-ghost" onclick={onClose}>取消</button>
+        <button class="btn btn-ghost" onclick={onClose}>{t("cancel")}</button>
         <button
           class="btn btn-primary"
           onclick={() => onSaveYaml(draftYaml)}
           disabled={saving}
         >
-          {saving ? "保存中..." : "校验并保存 YAML"}
+          {saving ? t("saving") : t("cfgSaveBtn")}
         </button>
       </div>
     </div>

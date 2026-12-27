@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use dbx_plugin_sdk::PluginError;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const EMBEDDED_DEFAULT_YAML: &str = include_str!("../../dashboard.yaml");
 
@@ -17,6 +19,41 @@ pub struct DashboardConfig {
     pub layout: LayoutConfig,
     #[serde(default)]
     pub presets: PresetsConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitor_boards: BTreeMap<String, MonitorBoardConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorBoardConfig {
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default = "default_monitor_hours")]
+    pub hours: u32,
+    #[serde(default)]
+    pub widgets: Vec<MonitorWidgetConfig>,
+}
+
+fn default_monitor_hours() -> u32 {
+    24
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorWidgetConfig {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default = "default_widget_col_span")]
+    pub col_span: u32,
+    #[serde(default)]
+    pub config: Value,
+}
+
+fn default_widget_col_span() -> u32 {
+    6
 }
 
 fn default_version() -> u32 {
@@ -173,9 +210,12 @@ pub struct SsmTunnelPreset {
     pub profile: String,
     pub region: String,
     pub target: String,
+    #[serde(default)]
     pub remote_host: String,
     pub remote_port: u16,
     pub local_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_name: Option<String>,
     #[serde(default)]
     pub notes: Option<String>,
 }
@@ -360,6 +400,20 @@ pub fn delete_tunnel_preset(id: &str) -> Result<ConfigLoadResult, PluginError> {
     if loaded.config.presets.ssm_tunnels.len() == before {
         return Ok(loaded);
     }
+    let serialized = serde_yaml::to_string(&loaded.config)
+        .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
+    save_raw_config(&serialized)
+}
+
+pub fn save_monitor_board(
+    profile: &str,
+    board: MonitorBoardConfig,
+) -> Result<ConfigLoadResult, PluginError> {
+    let mut loaded = load_config()?;
+    loaded
+        .config
+        .monitor_boards
+        .insert(profile.to_string(), board);
     let serialized = serde_yaml::to_string(&loaded.config)
         .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
     save_raw_config(&serialized)

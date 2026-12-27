@@ -1,4 +1,7 @@
 <script>
+  import { t } from "../lib/i18n.svelte.js";
+  import { isProdEnv } from "../lib/env.js";
+
   let {
     profiles = [],
     loading = false,
@@ -9,6 +12,7 @@
     onLogin,
     onLogout,
     onVerify,
+    onOpenMonitor,
   } = $props();
 
   let query = $state("");
@@ -41,33 +45,47 @@
     <input
       class="input search-input"
       type="text"
-      placeholder="筛选 Profile..."
+      placeholder={t("ssoFilterPlaceholder")}
       bind:value={query}
     />
-    <button class="btn btn-ghost" onclick={onRefresh} disabled={loading}>
-      {loading ? "检查中..." : "刷新状态"}
+    <button
+      class="btn btn-ghost btn-icon-sq"
+      onclick={onRefresh}
+      disabled={loading}
+      title={loading ? t("ssoChecking") : t("ssoRefresh")}
+      aria-label={loading ? t("ssoChecking") : t("ssoRefresh")}
+    >
+      <svg class:spin={loading} viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+        <path d="M21 3v6h-6" />
+      </svg>
     </button>
   </div>
 
   {#if filtered.length === 0}
     <div class="empty-state">
-      未找到匹配的 AWS Profile，请在 <code>~/.aws/config</code> 或 YAML 预设中配置。
+      {t("ssoEmpty")}
     </div>
   {:else}
     <div class="list-stack">
       {#each filtered as profile (profile.name)}
         {@const isActive = profile.status === "valid"}
         {@const isSelected = selectedProfile === profile.name}
+        {@const isProd = isProdEnv(profile.name, profile.label, profile.description)}
         <div
           class="item-card"
           class:is-active={isActive}
           class:is-starting={profile.loggingIn}
           class:is-selected={isSelected}
+          class:is-prod-card={isProd}
           onclick={() => onSelectProfile?.(profile.name)}
           role="presentation"
         >
           <div class="item-main">
             <div class="item-title-row">
+              {#if isProd}
+                <span class="badge-prod">{t("prodEnvBadge")}</span>
+              {/if}
               <span class="item-title">{profile.label}</span>
               {#if profile.label !== profile.name}
                 <code class="tag tag-mono">{profile.name}</code>
@@ -76,15 +94,15 @@
                 <span class="tag">{profile.region}</span>
               {/if}
               {#if profile.loggingIn}
-                <span class="badge badge-warn">浏览器认证中...</span>
+                <span class="badge badge-warn">{t("ssoLoggingInBadge")}</span>
               {:else if profile.status === "valid"}
                 <span class="badge badge-ok">
-                  有效 · {formatRemaining(profile.remainingMinutes)}
+                  {t("ssoValid")} · {formatRemaining(profile.remainingMinutes)}
                 </span>
               {:else if profile.status === "expired"}
-                <span class="badge badge-err">已过期</span>
+                <span class="badge badge-err">{t("ssoExpired")}</span>
               {:else}
-                <span class="badge badge-muted">未检测到 SSO 缓存</span>
+                <span class="badge badge-muted">{t("ssoUnknown")}</span>
               {/if}
             </div>
 
@@ -115,11 +133,11 @@
             {#if profile.loggingIn && (profile.userCode || profile.authUrl)}
               <div class="auth-hint">
                 {#if profile.userCode}
-                  <span>验证码: <strong>{profile.userCode}</strong></span>
+                  <span>{t("ssoAuthCode")}: <strong>{profile.userCode}</strong></span>
                 {/if}
                 {#if profile.authUrl}
                   <a href={profile.authUrl} target="_blank" rel="noreferrer">
-                    打开认证页面
+                    {t("ssoOpenAuthPage")}
                   </a>
                 {/if}
               </div>
@@ -130,30 +148,75 @@
             {/if}
           </div>
 
-          <div class="item-actions">
+          <div class="item-actions sso-actions">
             <button
-              class="btn btn-sm {profile.status === 'expired' ? 'btn-primary' : 'btn-ghost'}"
-              onclick={() => onLogin(profile.name)}
+              class="btn btn-sm btn-icon-sq {profile.status === 'expired' ? 'btn-primary' : 'btn-ghost'}"
+              onclick={(e) => {
+                e.stopPropagation();
+                onLogin(profile.name);
+              }}
               disabled={profile.loggingIn}
+              title={profile.loggingIn ? t("ssoLoggingInBtn") : profile.status === "valid" ? t("ssoReloginBtn") : t("ssoLoginBtn")}
+              aria-label={profile.loggingIn ? t("ssoLoggingInBtn") : profile.status === "valid" ? t("ssoReloginBtn") : t("ssoLoginBtn")}
             >
-              {profile.loggingIn ? "登录中..." : profile.status === "valid" ? "重新登录" : "SSO 登录"}
+              <svg class:spin={profile.loggingIn} viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                <polyline points="10 17 15 12 10 7" />
+                <line x1="15" y1="12" x2="3" y2="12" />
+              </svg>
             </button>
+
             {#if profile.status === "valid" && !profile.loggingIn}
               <button
-                class="btn btn-sm btn-danger"
-                onclick={() => onLogout?.(profile.name)}
-                title="登出并清除本地 SSO 缓存，强制设为无效"
+                class="btn btn-sm btn-icon-sq btn-danger"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onLogout?.(profile.name);
+                }}
+                title={t("ssoForceLogoutBtn")}
+                aria-label={t("ssoForceLogoutBtn")}
               >
-                强制失效
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                  <polyline points="16 17 21 12 16 7" />
+                  <line x1="21" y1="12" x2="9" y2="12" />
+                </svg>
               </button>
             {/if}
+
             <button
-              class="btn btn-sm btn-ghost"
-              onclick={() => onVerify(profile.name)}
+              class="btn btn-sm btn-icon-sq btn-ghost"
+              onclick={(e) => {
+                e.stopPropagation();
+                onVerify(profile.name);
+              }}
               disabled={Boolean(verifyingMap[profile.name])}
-              title="调用 aws sts get-caller-identity 实时校验"
+              title={verifyingMap[profile.name] ? t("ssoVerifyingBtn") : t("ssoVerifyBtn")}
+              aria-label={verifyingMap[profile.name] ? t("ssoVerifyingBtn") : t("ssoVerifyBtn")}
             >
-              {verifyingMap[profile.name] ? "校验中..." : "STS 校验"}
+              <svg class:spin={Boolean(verifyingMap[profile.name])} viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </button>
+
+            <button
+              class="btn btn-sm btn-icon-sq btn-primary sso-open-monitor"
+              onclick={(e) => {
+                e.stopPropagation();
+                onOpenMonitor?.(profile);
+              }}
+              disabled={profile.status !== "valid" || profile.loggingIn || Boolean(verifyingMap[profile.name])}
+              title={profile.status === "valid"
+                ? t("openMonitorTitleValid")
+                : t("openMonitorTitleInvalid")}
+              aria-label={t("openMonitorBtn")}
+            >
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <path d="M6 10h2.5l1.5-3.5 2.5 7 1.5-3.5H18" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
             </button>
           </div>
         </div>
@@ -161,3 +224,31 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .sso-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: nowrap;
+    margin-left: auto;
+  }
+  .btn-icon-sq {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 7px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .sso-open-monitor {
+    margin-left: 2px;
+  }
+  .spin {
+    animation: ssoSpin 0.9s linear infinite;
+  }
+  @keyframes ssoSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+</style>

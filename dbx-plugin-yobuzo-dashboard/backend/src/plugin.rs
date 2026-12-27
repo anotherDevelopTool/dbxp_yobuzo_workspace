@@ -2,8 +2,11 @@ use dbx_plugin_sdk::{PluginEmitter, PluginError, PluginHandler, RequestContext};
 use serde_json::{json, Value};
 
 use crate::aws::{self, AwsLoginManager};
-use crate::config::{self, SsmTunnelPreset};
+use crate::config::{self, MonitorBoardConfig, SsmTunnelPreset};
 use crate::firebase;
+use crate::monitor::{
+    self, ApiLogsStatsRequest, LambdaOverviewRequest, LogsQueryRequest, MetricQuerySpec,
+};
 use crate::proxy::ProxyManager;
 use crate::salesforce;
 use crate::scope::{ConnectionScope, ScopeStore};
@@ -405,6 +408,144 @@ impl PluginHandler for DashboardPlugin {
                     .ok_or_else(|| PluginError::new(-32602, "Missing or invalid proxyPort"))?;
                 self.proxies.stop(proxy_port, &self.tunnels)?;
                 Ok(json!({ "stopped": true, "proxyPort": proxy_port }))
+            }
+            "dashboard/monitor/discover" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let region = require_str(&params, "region")?;
+                monitor::ensure_profile_valid(
+                    &self.aws,
+                    &loaded.config.presets.aws_profiles,
+                    profile,
+                )?;
+                Ok(monitor::discover_resources(
+                    &loaded.config.settings.aws_cli_path,
+                    profile,
+                    region,
+                ))
+            }
+            "dashboard/monitor/metrics" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let region = require_str(&params, "region")?;
+                monitor::ensure_profile_valid(
+                    &self.aws,
+                    &loaded.config.presets.aws_profiles,
+                    profile,
+                )?;
+                let hours = params
+                    .get("hours")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24) as u32;
+                let start_time = params.get("startTime").and_then(Value::as_str);
+                let end_time = params.get("endTime").and_then(Value::as_str);
+                let queries_val = params
+                    .get("queries")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let queries: Vec<MetricQuerySpec> = serde_json::from_value(queries_val)
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid metric queries: {e}")))?;
+                Ok(monitor::fetch_cloudwatch_metrics(
+                    &loaded.config.settings.aws_cli_path,
+                    profile,
+                    region,
+                    hours,
+                    start_time,
+                    end_time,
+                    queries,
+                ))
+            }
+            "dashboard/monitor/logs" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let region = require_str(&params, "region")?;
+                monitor::ensure_profile_valid(
+                    &self.aws,
+                    &loaded.config.presets.aws_profiles,
+                    profile,
+                )?;
+                let req: LogsQueryRequest = serde_json::from_value(params.clone())
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid logs query params: {e}")))?;
+                monitor::query_cloudwatch_logs(
+                    &loaded.config.settings.aws_cli_path,
+                    profile,
+                    region,
+                    &req,
+                )
+            }
+            "dashboard/monitor/api-logs" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let region = require_str(&params, "region")?;
+                monitor::ensure_profile_valid(
+                    &self.aws,
+                    &loaded.config.presets.aws_profiles,
+                    profile,
+                )?;
+                let req: ApiLogsStatsRequest = serde_json::from_value(params.clone())
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid api logs params: {e}")))?;
+                monitor::analyze_api_logs(
+                    &loaded.config.settings.aws_cli_path,
+                    profile,
+                    region,
+                    &req,
+                )
+            }
+            "dashboard/monitor/lambda-overview" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let region = require_str(&params, "region")?;
+                monitor::ensure_profile_valid(
+                    &self.aws,
+                    &loaded.config.presets.aws_profiles,
+                    profile,
+                )?;
+                let req: LambdaOverviewRequest = serde_json::from_value(params.clone())
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid lambda overview params: {e}")))?;
+                monitor::analyze_lambda_overview(
+                    &loaded.config.settings.aws_cli_path,
+                    profile,
+                    region,
+                    &req,
+                )
+            }
+            "dashboard/monitor/jvm" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let url = require_str(&params, "url")?;
+                monitor::ensure_profile_valid(
+                    &self.aws,
+                    &loaded.config.presets.aws_profiles,
+                    profile,
+                )?;
+                Ok(monitor::fetch_jvm_metrics(url))
+            }
+            "dashboard/monitor/board/get" => {
+                let loaded = config::load_config()?;
+                let profile = require_str(&params, "profile")?;
+                let board = loaded
+                    .config
+                    .monitor_boards
+                    .get(profile)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(json!({ "profile": profile, "board": board }))
+            }
+            "dashboard/monitor/board/save" => {
+                let profile = require_str(&params, "profile")?;
+                let board_val = params
+                    .get("board")
+                    .cloned()
+                    .ok_or_else(|| PluginError::new(-32602, "Missing required parameter: board"))?;
+                let board: MonitorBoardConfig = serde_json::from_value(board_val)
+                    .map_err(|e| PluginError::new(-32602, format!("Invalid board config: {e}")))?;
+                let loaded = config::save_monitor_board(profile, board)?;
+                Ok(json!({
+                    "profile": profile,
+                    "board": loaded.config.monitor_boards.get(profile),
+                    "rawYaml": loaded.raw_yaml,
+                    "config": loaded.config,
+                }))
             }
             "mcp/tools" => Ok(crate::mcp::mcp_tools()),
             "mcp/call" => Ok(crate::mcp::mcp_call(self, &params)),

@@ -1,6 +1,10 @@
 <script>
   import { onDestroy, onMount } from "svelte";
+  import { syncHostLocale, t } from "./lib/i18n.svelte.js";
+  import { isProdEnv } from "./lib/env.js";
+  import ServiceBrandIcon from "./components/ServiceBrandIcon.svelte";
   import AwsSsoSection from "./components/AwsSsoSection.svelte";
+  import AwsMonitorPage from "./components/monitor/AwsMonitorPage.svelte";
   import ConfigModal from "./components/ConfigModal.svelte";
   import FirebaseSection from "./components/FirebaseSection.svelte";
   import QrSection from "./components/QrSection.svelte";
@@ -23,6 +27,7 @@
   let selectedProfile = $state("");
   let awsLoading = $state(false);
   let verifyingMap = $state({});
+  let monitorSession = $state(null);
 
   let ssmTunnels = $state([]);
   let ssmBusyMap = $state({});
@@ -587,10 +592,126 @@
   });
 
   let unlistenEvents = null;
+  let unlistenLocale = null;
+
+  const DOCK_STORAGE_KEY = "yobuzo_dock_v1";
+  let dockEl = $state(null);
+  let dockOrientation = $state("vertical");
+  let dockPos = $state({ x: 8, y: 8 });
+  let dockDragging = $state(false);
+  let dockDragOffset = { x: 0, y: 0 };
+
+  function clampDockToViewport() {
+    const dockW = dockEl?.offsetWidth || (dockOrientation === "vertical" ? 44 : 280);
+    const dockH = dockEl?.offsetHeight || (dockOrientation === "vertical" ? 240 : 38);
+    const maxX = Math.max(4, window.innerWidth - dockW - 4);
+    const maxY = Math.max(4, window.innerHeight - dockH - 4);
+    const nextX = Math.round(Math.max(4, Math.min(maxX, dockPos.x)));
+    const nextY = Math.round(Math.max(4, Math.min(maxY, dockPos.y)));
+    if (nextX !== dockPos.x || nextY !== dockPos.y) {
+      dockPos = { x: nextX, y: nextY };
+    }
+  }
+
+  function saveDockPrefs() {
+    try {
+      localStorage.setItem(
+        DOCK_STORAGE_KEY,
+        JSON.stringify({ x: dockPos.x, y: dockPos.y, orientation: dockOrientation })
+      );
+    } catch {}
+  }
+
+  function loadDockPrefs() {
+    try {
+      const raw = localStorage.getItem(DOCK_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed.orientation === "horizontal" || parsed.orientation === "vertical") {
+        dockOrientation = parsed.orientation;
+      }
+      if (typeof parsed.x === "number" && typeof parsed.y === "number") {
+        dockPos = { x: parsed.x, y: parsed.y };
+        clampDockToViewport();
+      }
+    } catch {}
+  }
+
+  function toggleDockOrientation() {
+    dockOrientation = dockOrientation === "vertical" ? "horizontal" : "vertical";
+    requestAnimationFrame(() => {
+      clampDockToViewport();
+      saveDockPrefs();
+    });
+  }
+
+  function startDockDrag(e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    dockDragging = true;
+    dockDragOffset = {
+      x: e.clientX - dockPos.x,
+      y: e.clientY - dockPos.y,
+    };
+    window.addEventListener("pointermove", onDockPointerMove);
+    window.addEventListener("pointerup", onDockPointerUp);
+  }
+
+  function onDockPointerMove(e) {
+    if (!dockDragging) return;
+    const dockW = dockEl?.offsetWidth || (dockOrientation === "vertical" ? 44 : 280);
+    const dockH = dockEl?.offsetHeight || (dockOrientation === "vertical" ? 240 : 38);
+    const maxX = Math.max(4, window.innerWidth - dockW - 4);
+    const maxY = Math.max(4, window.innerHeight - dockH - 4);
+    dockPos = {
+      x: Math.round(Math.max(4, Math.min(maxX, e.clientX - dockDragOffset.x))),
+      y: Math.round(Math.max(4, Math.min(maxY, e.clientY - dockDragOffset.y))),
+    };
+  }
+
+  function onDockPointerUp() {
+    if (!dockDragging) return;
+    dockDragging = false;
+    window.removeEventListener("pointermove", onDockPointerMove);
+    window.removeEventListener("pointerup", onDockPointerUp);
+    saveDockPrefs();
+  }
 
   let awsLoaded = false;
   let sfLoaded = false;
   let firebaseLoaded = false;
+
+  async function handleOpenAwsMonitor(profile) {
+    if (!profile || profile.status !== "valid" || profile.loggingIn) {
+      showToast("error", "请先完成该 AWS Profile 的 SSO 认证");
+      return;
+    }
+    verifyingMap = { ...verifyingMap, [profile.name]: true };
+    try {
+      const res = await invoke("dashboard/aws/verify", { profile: profile.name });
+      if (!res?.valid) {
+        showToast("error", `认证校验未通过，禁止跳转: ${res?.error || "Token 已失效"}`);
+        await loadAwsProfiles();
+        return;
+      }
+      monitorSession = {
+        profile: profile.name,
+        region: profile.region || "ap-northeast-1",
+        accountId: res.account || profile.ssoAccountId || "",
+        roleName: profile.ssoRoleName || "",
+        arn: res.arn || "",
+      };
+      activePage = "aws_monitor";
+      updateHostTitle();
+      showToast("success", `已绑定 ${profile.name} (${monitorSession.region})，进入监控 Dashboard`);
+    } catch (err) {
+      showToast("error", `STS 认证校验失败: ${errMsg(err)}`);
+    } finally {
+      const next = { ...verifyingMap };
+      delete next[profile.name];
+      verifyingMap = next;
+    }
+  }
 
   async function switchPage(next) {
     if (next === activePage) return;
@@ -637,7 +758,29 @@
     return "aws";
   }
 
+  function sectionTitle(section) {
+    if (section.type === "aws_sso") return t("sectionAwsSso");
+    if (section.type === "ssm_tunnels") return t("sectionSsmTunnels");
+    if (section.type === "sf_orgs") return t("sectionSfOrgs");
+    if (section.type === "firebase_envs") return t("sectionFirebase");
+    if (section.type === "qr_generator") return t("sectionQr");
+    return section.title;
+  }
+
+  function sectionIcon(section) {
+    if (section.type === "aws_sso") return "aws_sso";
+    if (section.type === "ssm_tunnels") return "ssm";
+    if (section.type === "sf_orgs") return "salesforce";
+    if (section.type === "firebase_envs") return "firebase";
+    if (section.type === "qr_generator") return "qr";
+    return "aws_monitor";
+  }
+
   onMount(async () => {
+    loadDockPrefs();
+    window.addEventListener("resize", clampDockToViewport);
+    requestAnimationFrame(clampDockToViewport);
+    unlistenLocale = syncHostLocale();
     if (typeof window.dbxPlugin?.ready === "function") {
       try {
         await window.dbxPlugin.ready();
@@ -733,110 +876,182 @@
   onDestroy(() => {
     clearInterval(pollTimer);
     clearTimeout(toastTimer);
+    window.removeEventListener("pointermove", onDockPointerMove);
+    window.removeEventListener("pointerup", onDockPointerUp);
+    window.removeEventListener("resize", clampDockToViewport);
     if (typeof unlistenEvents === "function") unlistenEvents();
+    if (typeof unlistenLocale === "function") unlistenLocale();
   });
 </script>
 
-<div class="app-shell">
-  <header class="topbar">
-    <div class="topbar-left">
-      <h1>
-        {#if connectionScope?.name}
-          {connectionScope.name}
-        {:else}
-          {activePage === "firebase"
-            ? "Firebase 推送环境管理"
-            : activePage === "sf"
-              ? "Salesforce 组织管理"
-              : "AWS 环境管理 (SSO & SSM)"}
-        {/if}
-      </h1>
-      {#if activePage === "aws" && connectionScope?.awsAccountId}
-        <span class="badge badge-info">Account: {connectionScope.awsAccountId}</span>
-      {/if}
-      {#if activePage === "aws" && connectionScope?.awsProfileFilter}
-        <span class="tag">Filter: {connectionScope.awsProfileFilter}</span>
-      {/if}
-      {#if activePage === "sf" && connectionScope}
-        <span class="badge badge-info">
-          {[
-            connectionScope.includeProduction ? "Org" : null,
-            connectionScope.includeSandbox ? "Sandbox" : null,
-            connectionScope.includeScratch ? "Scratch" : null,
-            connectionScope.includeDevHub ? "DevHub" : null,
-          ]
-            .filter(Boolean)
-            .join(" · ") || "未启用类型"}
-        </span>
-      {/if}
-      {#if configPath}
-        <span class="config-pill" title={configPath}>
-          配置: {configPath.split(/[\\/]/).pop()}
-        </span>
-      {/if}
+<div
+  class="app-shell"
+  class:is-monitor-full={activePage === "aws_monitor"}
+  class:has-left-dock={dockOrientation === "vertical" && dockPos.x < 96}
+  class:has-top-dock={dockOrientation === "horizontal" && dockPos.y < 76}
+>
+  <nav
+    bind:this={dockEl}
+    class="floating-dock"
+    class:is-vertical={dockOrientation === "vertical"}
+    class:is-horizontal={dockOrientation === "horizontal"}
+    class:is-dragging={dockDragging}
+    style="left: {dockPos.x}px; top: {dockPos.y}px;"
+    aria-label="Navigation"
+  >
+    <div
+      class="dock-grip"
+      role="button"
+      tabindex="0"
+      onpointerdown={startDockDrag}
+      title={t("dockDrag")}
+      aria-label={t("dockDrag")}
+    >
+      <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true">
+        <circle cx="8" cy="6" r="1.6" />
+        <circle cx="16" cy="6" r="1.6" />
+        <circle cx="8" cy="12" r="1.6" />
+        <circle cx="16" cy="12" r="1.6" />
+        <circle cx="8" cy="18" r="1.6" />
+        <circle cx="16" cy="18" r="1.6" />
+      </svg>
     </div>
-    <div class="topbar-right">
-      <button class="btn btn-ghost" onclick={reloadAll}>重载配置</button>
-      <button class="btn btn-primary" onclick={() => (configModalOpen = true)}>
-        编辑 YAML / Layout
+
+    <button
+      type="button"
+      class="dock-orient-btn"
+      onclick={toggleDockOrientation}
+      title={t("dockSwitchOrient")}
+      aria-label={t("dockSwitchOrient")}
+    >
+      <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if dockOrientation === "vertical"}
+          <polyline points="7 16 3 12 7 8" />
+          <polyline points="17 8 21 12 17 16" />
+          <line x1="3" y1="12" x2="21" y2="12" />
+        {:else}
+          <polyline points="8 7 12 3 16 7" />
+          <polyline points="16 17 12 21 8 17" />
+          <line x1="12" y1="3" x2="12" y2="21" />
+        {/if}
+      </svg>
+    </button>
+
+    <div class="dock-sep"></div>
+
+    <div class="area-tabs-left">
+      <button
+        type="button"
+        class="area-tab area-tab-icon"
+        class:active={activePage === "aws"}
+        onclick={() => switchPage("aws")}
+        title={t("navAws")}
+        aria-label={t("navAws")}
+      >
+        <ServiceBrandIcon type="aws_sso" size={16} />
+        {#if awsProfiles.length > 0}
+          <span class="area-badge">
+            {awsProfiles.filter((p) => p.status === "valid").length}/{awsProfiles.length}
+          </span>
+        {/if}
+        {#if ssmProxies.length > 0}
+          <span class="area-badge area-badge-ok">{ssmProxies.length}</span>
+        {/if}
+      </button>
+      {#if monitorSession}
+        {@const monIsProd = isProdEnv(monitorSession.profile)}
+        <button
+          type="button"
+          class="area-tab area-tab-icon"
+          class:active={activePage === "aws_monitor"}
+          onclick={() => switchPage("aws_monitor")}
+          title={`${t("navAwsMonitor")} · ${monitorSession.profile}`}
+          aria-label={t("navAwsMonitor")}
+        >
+          <ServiceBrandIcon type="aws_monitor" size={16} />
+          <span class="area-badge {monIsProd ? 'area-badge-prod' : 'area-badge-ok'}">{monitorSession.profile}</span>
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="area-tab area-tab-icon"
+        class:active={activePage === "sf"}
+        onclick={() => switchPage("sf")}
+        title={t("navSf")}
+        aria-label={t("navSf")}
+      >
+        <ServiceBrandIcon type="salesforce" size={16} />
+        {#if sfOrgs.length > 0}
+          <span class="area-badge">{sfOrgs.length}</span>
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="area-tab area-tab-icon"
+        class:active={activePage === "firebase"}
+        onclick={() => switchPage("firebase")}
+        title={t("navFirebase")}
+        aria-label={t("navFirebase")}
+      >
+        <ServiceBrandIcon type="firebase" size={16} />
+        {#if firebaseEnvs.length > 0}
+          <span class="area-badge">{firebaseEnvs.length}</span>
+        {/if}
+      </button>
+      <button
+        type="button"
+        class="area-tab area-tab-icon"
+        class:active={activePage === "qr"}
+        onclick={() => switchPage("qr")}
+        title={t("navQr")}
+        aria-label={t("navQr")}
+      >
+        <ServiceBrandIcon type="qr" size={16} />
+        <span class="area-badge">6</span>
       </button>
     </div>
-  </header>
 
-  <nav class="area-nav" aria-label="功能区切换">
-    <button
-      type="button"
-      class="area-tab"
-      class:active={activePage === "aws"}
-      onclick={() => switchPage("aws")}
-    >
-      <span>AWS 环境 (SSO & SSM)</span>
-      {#if awsProfiles.length > 0}
-        <span class="area-badge">
-          {awsProfiles.filter((p) => p.status === "valid").length}/{awsProfiles.length}
-        </span>
-      {/if}
-      {#if ssmProxies.length > 0}
-        <span class="area-badge area-badge-ok">代理 {ssmProxies.length}</span>
-      {/if}
-    </button>
-    <button
-      type="button"
-      class="area-tab"
-      class:active={activePage === "sf"}
-      onclick={() => switchPage("sf")}
-    >
-      <span>Salesforce 组织</span>
-      {#if sfOrgs.length > 0}
-        <span class="area-badge">{sfOrgs.length}</span>
-      {/if}
-    </button>
-    <button
-      type="button"
-      class="area-tab"
-      class:active={activePage === "firebase"}
-      onclick={() => switchPage("firebase")}
-    >
-      <span>Firebase 推送</span>
-      {#if firebaseEnvs.length > 0}
-        <span class="area-badge">{firebaseEnvs.length}</span>
-      {/if}
-    </button>
-    <button
-      type="button"
-      class="area-tab"
-      class:active={activePage === "qr"}
-      onclick={() => switchPage("qr")}
-    >
-      <span>QR 生成</span>
-      <span class="area-badge">6</span>
-    </button>
+    <div class="dock-sep"></div>
+
+    <div class="area-nav-actions">
+      <button
+        class="btn btn-ghost btn-sm btn-icon"
+        onclick={reloadAll}
+        title={configPath ? `${t("reloadConfig")} (${configPath})` : t("reloadConfig")}
+        aria-label={t("reloadConfig")}
+      >
+        <ServiceBrandIcon type="reload" size={13} />
+      </button>
+      <button
+        class="btn btn-primary btn-sm btn-icon"
+        onclick={() => (configModalOpen = true)}
+        title={t("editYaml")}
+        aria-label={t("editYaml")}
+      >
+        <ServiceBrandIcon type="yaml" size={13} />
+      </button>
+    </div>
   </nav>
 
   {#if toast}
     <div class="toast toast-{toast.type}">{toast.message}</div>
   {/if}
 
+  {#if monitorSession}
+    <div class="monitor-full-wrap" style="display: {activePage === 'aws_monitor' ? 'block' : 'none'}">
+      <AwsMonitorPage
+        session={monitorSession}
+        profileStatus={awsProfiles.find((p) => p.name === monitorSession.profile) || null}
+        {ssmTunnels}
+        {invoke}
+        onBackToSso={() => switchPage("aws")}
+        onCopyText={copyText}
+        onNotify={showToast}
+      />
+    </div>
+  {/if}
+
+  {#if activePage !== "aws_monitor"}
   <main
     class="dashboard-grid"
     style="--grid-cols: {config.layout?.columns || 12}; --grid-gap: {config.layout?.gap || 16}px;"
@@ -848,14 +1063,22 @@
       >
         <div class="panel-header">
           <div class="panel-title-wrap">
-            <h2>{section.title}</h2>
-            <span class="panel-type">{section.type}</span>
+            <ServiceBrandIcon type={sectionIcon(section)} size={16} />
+            <h2>{sectionTitle(section)}</h2>
           </div>
           <button
-            class="btn btn-ghost btn-sm"
+            class="btn btn-ghost btn-sm btn-icon"
             onclick={() => toggleCollapse(section.id)}
+            title={collapsedMap[section.id] ? t("expand") : t("collapse")}
+            aria-label={collapsedMap[section.id] ? t("expand") : t("collapse")}
           >
-            {collapsedMap[section.id] ? "展开" : "折叠"}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              {#if collapsedMap[section.id]}
+                <polyline points="9 6 15 12 9 18" />
+              {:else}
+                <polyline points="6 9 12 15 18 9" />
+              {/if}
+            </svg>
           </button>
         </div>
 
@@ -871,6 +1094,7 @@
               onLogin={handleAwsLogin}
               onLogout={handleAwsLogout}
               onVerify={handleAwsVerify}
+              onOpenMonitor={handleOpenAwsMonitor}
             />
           {:else if section.type === "ssm_tunnels"}
             <SsmTunnelSection
@@ -926,6 +1150,7 @@
       </section>
     {/each}
   </main>
+  {/if}
 
   <ConfigModal
     open={configModalOpen}
@@ -975,43 +1200,198 @@
   }
 
   .app-shell {
-    padding: 16px 20px 32px;
-    max-width: 1600px;
-    margin: 0 auto;
+    padding: 10px 14px 18px;
+    width: 100%;
+    max-width: none;
+    min-height: 100vh;
+    box-sizing: border-box;
+    margin: 0;
   }
 
-  .topbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 12px;
-    flex-wrap: wrap;
+  .app-shell.has-left-dock {
+    padding-left: 58px;
   }
 
-  .area-nav {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 14px;
+  .app-shell.has-top-dock {
+    padding-top: 48px;
+  }
+
+  .app-shell.is-monitor-full {
+    padding-right: 10px;
     padding-bottom: 10px;
-    border-bottom: 1px solid var(--border);
-    flex-wrap: wrap;
+  }
+
+  .monitor-full-wrap {
+    width: 100%;
+    min-height: calc(100vh - 22px);
+  }
+
+  .floating-dock {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 10px;
+    max-height: calc(100vh - 8px);
+    max-width: calc(100vw - 8px);
+    overflow: auto;
+    scrollbar-width: none;
+    background: color-mix(in srgb, var(--panel) 92%, transparent);
+    backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+    user-select: none;
+  }
+
+  .floating-dock::-webkit-scrollbar {
+    display: none;
+  }
+
+  .floating-dock.is-dragging {
+    opacity: 0.92;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.36);
+  }
+
+  .floating-dock.is-vertical {
+    flex-direction: column;
+    align-items: center;
+    width: 42px;
+  }
+
+  .floating-dock.is-horizontal {
+    flex-direction: row;
+    flex-wrap: nowrap;
+  }
+
+  .dock-grip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 12px;
+    flex-shrink: 0;
+    border-radius: 4px;
+    color: var(--muted);
+    cursor: grab;
+  }
+
+  .dock-grip:active {
+    cursor: grabbing;
+  }
+
+  .dock-grip:hover {
+    color: var(--text);
+    background: rgba(148, 163, 184, 0.14);
+  }
+
+  .dock-orient-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 18px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--card);
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .dock-orient-btn:hover {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .dock-sep {
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  .floating-dock.is-vertical .dock-sep {
+    width: 24px;
+    height: 1px;
+  }
+
+  .floating-dock.is-horizontal .dock-sep {
+    width: 1px;
+    height: 20px;
+  }
+
+  .area-tabs-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .floating-dock.is-vertical .area-tabs-left,
+  .floating-dock.is-vertical .area-nav-actions {
+    flex-direction: column;
+  }
+
+  .area-nav-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .area-tab {
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 14px;
-    border-radius: 8px;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px 6px;
+    border-radius: 7px;
     border: 1px solid var(--border);
-    background: var(--panel);
+    background: var(--card);
     color: var(--muted);
-    font-size: 13px;
+    font-size: 11px;
     font-weight: 500;
     cursor: pointer;
+    flex-shrink: 0;
     transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  }
+
+  .floating-dock.is-vertical .area-tab {
+    width: 32px;
+    height: 28px;
+    padding: 2px;
+  }
+
+  .floating-dock.is-vertical .area-badge {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    font-size: 8.5px;
+    line-height: 1.1;
+    padding: 1px 3px;
+    max-width: 26px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .floating-dock.is-vertical .area-tab .area-badge-ok:nth-of-type(2) {
+    top: auto;
+    bottom: -3px;
+  }
+
+  .floating-dock.is-vertical .btn-icon {
+    width: 28px;
+    height: 24px;
+    padding: 2px;
+  }
+
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 6px;
   }
 
   .area-tab:hover {
@@ -1045,39 +1425,17 @@
     border-color: color-mix(in srgb, var(--ok) 45%, transparent) !important;
   }
 
-  .topbar-left {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .topbar h1 {
-    margin: 0;
-    font-size: 18px;
-    font-weight: 600;
-  }
-
-  .topbar-right {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-
-  .config-pill {
-    font-size: 12px;
-    color: var(--muted);
-    background: var(--panel);
-    border: 1px solid var(--border);
-    padding: 3px 8px;
-    border-radius: 999px;
+  .area-badge-prod {
+    color: #fff !important;
+    background: var(--err) !important;
+    border-color: var(--err) !important;
+    font-weight: 700;
   }
 
   .dashboard-grid {
     display: grid;
     grid-template-columns: repeat(var(--grid-cols, 12), minmax(0, 1fr));
-    gap: var(--grid-gap, 16px);
+    gap: 10px;
     align-items: start;
   }
 
@@ -1093,7 +1451,7 @@
   .panel {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 8px;
     overflow: hidden;
   }
 
@@ -1101,19 +1459,19 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 14px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--border);
   }
 
   .panel-title-wrap {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
 
   .panel-header h2 {
     margin: 0;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 600;
   }
 
@@ -1124,10 +1482,10 @@
   }
 
   :global(.module-body) {
-    padding: 12px 14px;
+    padding: 9px 12px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 7px;
   }
 
   :global(.toolbar) {
@@ -1225,11 +1583,11 @@
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 8px;
-    padding: 10px 12px;
+    padding: 7px 10px;
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
-    gap: 12px;
+    gap: 8px;
     flex-wrap: wrap;
     transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
   }
@@ -1255,24 +1613,24 @@
     min-width: 220px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 2px;
   }
 
   :global(.item-title-row) {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     flex-wrap: wrap;
   }
 
   :global(.item-title) {
     font-weight: 600;
-    font-size: 13px;
+    font-size: 12.5px;
   }
 
   :global(.item-sub) {
     color: var(--muted);
-    font-size: 12px;
+    font-size: 11.5px;
     word-break: break-all;
   }
 
@@ -1310,6 +1668,33 @@
   :global(.badge-err) {
     background: rgba(239, 68, 68, 0.16);
     color: #f87171;
+  }
+
+  :global(.badge-prod) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    background: var(--err);
+    color: #ffffff;
+  }
+
+  :global(.item-card.is-prod-card) {
+    border-color: rgba(239, 68, 68, 0.65);
+    border-left: 4px solid var(--err);
+    background: rgba(239, 68, 68, 0.06);
+  }
+
+  :global(tr.is-prod-row) {
+    background: rgba(239, 68, 68, 0.06);
+  }
+
+  :global(tr.is-prod-row td:first-child) {
+    border-left: 4px solid var(--err);
   }
 
   :global(.badge-info) {
@@ -1359,6 +1744,24 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
+  }
+
+  :global(.btn-icon-sq) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 7px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  :global(.spin) {
+    animation: globalSpin 0.9s linear infinite;
+  }
+
+  @keyframes globalSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
   }
 
   :global(.form-grid) {

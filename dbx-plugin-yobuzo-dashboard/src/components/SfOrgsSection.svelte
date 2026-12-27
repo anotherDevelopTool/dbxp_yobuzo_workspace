@@ -1,4 +1,7 @@
 <script>
+  import { t } from "../lib/i18n.svelte.js";
+  import { isProdEnv } from "../lib/env.js";
+
   const DEFAULT_QUICK_PATHS = [
     { label: "Setup 首页", path: "/lightning/setup/SetupOneHome/home" },
     { label: "Object Manager", path: "/lightning/setup/ObjectManager/home" },
@@ -154,30 +157,56 @@
       <input
         class="input search-input"
         type="text"
-        placeholder="搜索 Alias / Username / Org ID..."
+        placeholder={t("sfSearchPlaceholder")}
         bind:value={query}
       />
       <select class="input select-sm" bind:value={categoryFilter}>
-        <option value="ALL">全部分类</option>
+        <option value="ALL">{t("sfAllCategories")}</option>
         {#each allowedCategories as cat}
           <option value={cat}>{cat}</option>
         {/each}
       </select>
       <label class="check-inline">
         <input type="checkbox" bind:checked={hideExpired} />
-        <span>隐藏已过期</span>
+        <span>{t("sfHideExpired")}</span>
       </label>
     </div>
 
     <div class="toolbar-right">
-      <button class="btn btn-ghost" onclick={() => (loginModalOpen = !loginModalOpen)}>
-        + 登录新组织
+      <button
+        class="btn btn-ghost btn-icon-sq"
+        onclick={() => (loginModalOpen = !loginModalOpen)}
+        title={t("sfLoginNew")}
+        aria-label={t("sfLoginNew")}
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        </svg>
       </button>
-      <button class="btn btn-ghost" onclick={() => onRefresh(true)} disabled={loading}>
-        {loading ? "加载中..." : "快速刷新"}
+      <button
+        class="btn btn-ghost btn-icon-sq"
+        onclick={() => onRefresh(true)}
+        disabled={loading}
+        title={loading ? t("sfLoading") : t("sfQuickRefresh")}
+        aria-label={t("sfQuickRefresh")}
+      >
+        <svg class:spin={loading} viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v6h-6" />
+        </svg>
       </button>
-      <button class="btn btn-primary" onclick={() => onRefresh(false)} disabled={loading}>
-        {loading ? "检查中..." : "检查连接状态"}
+      <button
+        class="btn btn-primary btn-icon-sq"
+        onclick={() => onRefresh(false)}
+        disabled={loading}
+        title={loading ? t("ssoChecking") : t("sfCheckStatus")}
+        aria-label={t("sfCheckStatus")}
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
       </button>
     </div>
   </div>
@@ -306,7 +335,7 @@
 
   {#if filtered.length === 0}
     <div class="empty-state">
-      {loading ? "正在读取 sf org list..." : "暂无匹配的 Salesforce 组织，点击「检查连接状态」或「登录新组织」。"}
+      {loading ? t("sfLoading") : t("sfEmpty")}
     </div>
   {:else}
     <div class="sf-table-wrap">
@@ -325,13 +354,18 @@
             {@const target = org.alias || org.username}
             {@const isSelected = selectedUsername === org.username}
             {@const isActive = org.isDefaultUsername}
+            {@const isProd = org.category === "Production" || isProdEnv(org.alias, org.username, org.instanceUrl)}
             <tr
               class:is-active={isActive}
               class:is-selected={isSelected}
+              class:is-prod-row={isProd}
               onclick={() => (selectedUsername = org.username)}
             >
               <td>
                 <div class="sf-name">
+                  {#if isProd}
+                    <span class="badge-prod">{t("prodEnvBadge")}</span>
+                  {/if}
                   <strong>{org.alias || org.username}</strong>
                   {#if org.isDefaultUsername}
                     <span class="badge badge-info">默认</span>
@@ -355,83 +389,124 @@
               </td>
               <td class="sf-sub">{org.expirationDate || "-"}</td>
               <td>
-                <div class="row-actions">
-                  <button
-                    class="btn btn-sm btn-primary"
-                    onclick={() => onOpen(target)}
-                    disabled={busyTarget === target}
-                  >
-                    打开网页
-                  </button>
+                <div class="row-actions sf-row-actions">
                   <select
                     class="input select-sm quick-select"
                     onchange={(e) => handleQuickPathChange(target, e)}
                     disabled={busyTarget === target}
-                    title="直达指定页面"
+                    title="Quick Path"
                   >
-                    <option value="">直达页面 ▾</option>
+                    <option value="">▾</option>
                     {#each quickPaths as qp}
                       <option value={qp.path}>{qp.label}</option>
                     {/each}
                   </select>
                   <button
-                    class="btn btn-sm btn-ghost"
+                    class="btn btn-sm btn-icon-sq btn-ghost"
                     onclick={() => onRefreshToken?.(target)}
                     disabled={busyTarget === target}
-                    title="调用 sf org display 尝试刷新 Access Token"
+                    title={t("sfRefreshToken")}
+                    aria-label={t("sfRefreshToken")}
                   >
-                    {busyTarget === target ? "处理中..." : "刷 Token"}
+                    <svg class:spin={busyTarget === target} viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                      <path d="M21 3v6h-6" />
+                    </svg>
                   </button>
                   <button
-                    class="btn btn-sm btn-ghost"
+                    class="btn btn-sm btn-icon-sq btn-ghost"
                     onclick={() => openDetail(org)}
                     disabled={detailLoading}
-                    title="查看 Org ID、Access Token 与修改 Alias"
+                    title={t("sfDetails")}
+                    aria-label={t("sfDetails")}
                   >
-                    详情
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10" />
+                      <line x1="12" y1="16" x2="12" y2="12" />
+                      <line x1="12" y1="8" x2="12.01" y2="8" />
+                    </svg>
                   </button>
                   {#if !org.isDefaultUsername}
                     <button
-                      class="btn btn-sm btn-ghost"
+                      class="btn btn-sm btn-icon-sq btn-ghost"
                       onclick={() => onSetDefault(target)}
                       disabled={busyTarget === target}
+                      title={t("sfSetDefault")}
+                      aria-label={t("sfSetDefault")}
                     >
-                      设为默认
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                      </svg>
                     </button>
                   {/if}
                   {#if org.isDevHub && !org.isDefaultDevHubUsername}
                     <button
-                      class="btn btn-sm btn-ghost"
+                      class="btn btn-sm btn-icon-sq btn-ghost"
                       onclick={() => onSetDefaultDevHub?.(target)}
                       disabled={busyTarget === target}
+                      title={t("sfSetDevHub")}
+                      aria-label={t("sfSetDevHub")}
                     >
-                      设 DevHub
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="4" y="4" width="16" height="16" rx="2" />
+                        <rect x="9" y="9" width="6" height="6" />
+                      </svg>
                     </button>
                   {/if}
                   <button
-                    class="btn btn-sm btn-ghost"
+                    class="btn btn-sm btn-icon-sq btn-ghost"
                     onclick={() => onLoginWeb(org.alias, org.instanceUrl, false, false)}
                     disabled={busyTarget === target}
+                    title={t("sfRelogin")}
+                    aria-label={t("sfRelogin")}
                   >
-                    重登
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                      <polyline points="10 17 15 12 10 7" />
+                      <line x1="15" y1="12" x2="3" y2="12" />
+                    </svg>
                   </button>
                   {#if org.isScratch}
                     <button
-                      class="btn btn-sm btn-danger"
+                      class="btn btn-sm btn-icon-sq btn-danger"
                       onclick={() => onDeleteScratch?.(target)}
                       disabled={busyTarget === target}
+                      title={t("sfDeleteScratch")}
+                      aria-label={t("sfDeleteScratch")}
                     >
-                      删 Scratch
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                      </svg>
                     </button>
                   {:else}
                     <button
-                      class="btn btn-sm btn-ghost"
+                      class="btn btn-sm btn-icon-sq btn-ghost"
                       onclick={() => onLogout(target)}
                       disabled={busyTarget === target}
+                      title={t("sfLogout")}
+                      aria-label={t("sfLogout")}
                     >
-                      登出
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                        <polyline points="16 17 21 12 16 7" />
+                        <line x1="21" y1="12" x2="9" y2="12" />
+                      </svg>
                     </button>
                   {/if}
+                  <button
+                    class="btn btn-sm btn-icon-sq btn-primary"
+                    onclick={() => onOpen(target)}
+                    disabled={busyTarget === target}
+                    title={t("sfOpenWeb")}
+                    aria-label={t("sfOpenWeb")}
+                  >
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+                      <polyline points="15 3 21 3 21 9" />
+                      <line x1="10" y1="14" x2="21" y2="3" />
+                    </svg>
+                  </button>
                 </div>
               </td>
             </tr>

@@ -1,4 +1,7 @@
 <script>
+  import { t } from "../lib/i18n.svelte.js";
+  import { isProdEnv } from "../lib/env.js";
+
   let {
     tunnels = [],
     awsProfiles = [],
@@ -123,26 +126,37 @@
 
   let form = $state({
     id: "custom-rds",
-    label: "自定义 RDS 转发",
+    label: "自定义转发",
     profile: "new-staging",
     region: "ap-northeast-1",
-    target: "i-0115eab8cc07f9fd5",
+    target: "i-01ec0d93f554fe3b4",
     remoteHost: "yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com",
     remotePort: 3306,
     localPort: 3305,
+    documentName: "AWS-StartPortForwardingSessionToRemoteHost",
   });
+
+  function isLocalDoc(doc) {
+    return doc === "AWS-StartPortForwardingSession";
+  }
 
   function loadIntoForm(t) {
     selectedId = t.id;
+    const inferredDoc =
+      t.documentName ||
+      (!t.remoteHost?.trim() || t.remoteHost === "127.0.0.1" || t.remoteHost === "localhost"
+        ? "AWS-StartPortForwardingSession"
+        : "AWS-StartPortForwardingSessionToRemoteHost");
     form = {
       id: t.id,
       label: t.label,
       profile: t.profile,
       region: t.region,
       target: t.target,
-      remoteHost: t.remoteHost,
+      remoteHost: t.remoteHost || "",
       remotePort: Number(t.remotePort),
       localPort: Number(t.localPort),
+      documentName: inferredDoc,
     };
     formOpen = true;
   }
@@ -151,17 +165,22 @@
     e.preventDefault();
     onStart({
       ...form,
+      remoteHost: isLocalDoc(form.documentName) ? "" : form.remoteHost,
       remotePort: Number(form.remotePort),
       localPort: Number(form.localPort),
     });
   }
 
   function submitSavePreset() {
+    const localMode = isLocalDoc(form.documentName);
     onSavePreset({
       ...form,
+      remoteHost: localMode ? "" : form.remoteHost,
       remotePort: Number(form.remotePort),
       localPort: Number(form.localPort),
-      notes: `127.0.0.1:${form.localPort} -> ${form.remoteHost}:${form.remotePort}`,
+      notes: localMode
+        ? `127.0.0.1:${form.localPort} -> ${form.target}:${form.remotePort} (StartPortForwardingSession)`
+        : `127.0.0.1:${form.localPort} -> ${form.remoteHost}:${form.remotePort}`,
     });
   }
 
@@ -170,7 +189,8 @@
   }
 
   function startFromTunnel(t) {
-    if (!t.target?.trim() || !t.remoteHost?.trim()) {
+    const localMode = isLocalDoc(t.documentName);
+    if (!t.target?.trim() || (!localMode && !t.remoteHost?.trim())) {
       loadIntoForm(t);
       return;
     }
@@ -180,9 +200,10 @@
       profile: t.profile,
       region: t.region,
       target: t.target,
-      remoteHost: t.remoteHost,
+      remoteHost: localMode ? "" : t.remoteHost,
       remotePort: Number(t.remotePort),
       localPort: Number(t.localPort),
+      documentName: t.documentName,
     });
   }
 </script>
@@ -191,19 +212,24 @@
   <div class="proxy-panel">
     <div class="proxy-head">
       <div>
-        <strong>按需自动唤醒代理 (MySQL 透传)</strong>
-        <span class="muted-text"> · 默认关闭；手动开启后监听本地端口，收到 MySQL 请求时自动检查 SSO 并拉起 SSM 转发</span>
+        <strong>{t("ssmProxyTitle")}</strong>
+        <span class="muted-text"> · {t("ssmProxyDesc")}</span>
       </div>
       {#if proxies.length === 0}
-        <span class="badge badge-muted">未开启</span>
+        <span class="badge badge-muted ssm-icon-badge" title={t("ssmProxyOff")} aria-label={t("ssmProxyOff")}>
+          <span class="ssm-dot is-off"></span>
+        </span>
       {:else}
-        <span class="badge badge-ok">已开启 {proxies.length} 个代理</span>
+        <span class="badge badge-ok ssm-icon-badge" title={t("ssmProxyOn", { n: proxies.length })} aria-label={t("ssmProxyOn", { n: proxies.length })}>
+          <span class="ssm-dot is-on"></span>
+          <span>{proxies.length}</span>
+        </span>
       {/if}
     </div>
 
     <div class="proxy-controls">
       <label class="proxy-field">
-        <span>目标转发环境</span>
+        <span>{t("ssmProxyTarget")}</span>
         <select
           class="input"
           value={proxyTunnelId}
@@ -223,17 +249,21 @@
       </label>
 
       <label class="proxy-field proxy-port-field">
-        <span>监听端口 (Proxy Port)</span>
+        <span>{t("ssmProxyPort")}</span>
         <input class="input" type="number" min="1" max="65535" bind:value={proxyPort} />
       </label>
 
       <button
         type="button"
-        class="btn btn-primary btn-sm"
+        class="btn btn-primary btn-sm btn-icon-sq"
         disabled={proxyBusy || proxyCandidates.length === 0 || !proxyPort}
         onclick={submitStartProxy}
+        title={proxyBusy ? t("ssmProcessing") : t("ssmProxyStart")}
+        aria-label={proxyBusy ? t("ssmProcessing") : t("ssmProxyStart")}
       >
-        {proxyBusy ? "处理中..." : "开启按需代理"}
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="5 3 19 12 5 21 5 3" />
+        </svg>
       </button>
     </div>
 
@@ -256,20 +286,29 @@
               <div class="proxy-item-actions">
                 <button
                   type="button"
-                  class="btn btn-ghost btn-sm"
+                  class="btn btn-ghost btn-sm btn-icon-sq"
                   onclick={() =>
                     (expandedProxyLogPort =
                       expandedProxyLogPort === p.proxyPort ? 0 : p.proxyPort)}
+                  title={`${t("ssmLogs")} (${p.logs?.length || 0})`}
+                  aria-label={t("ssmLogs")}
                 >
-                  {expandedProxyLogPort === p.proxyPort ? "收起日志" : `日志 (${p.logs?.length || 0})`}
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="4 17 10 11 4 5" />
+                    <line x1="12" y1="19" x2="20" y2="19" />
+                  </svg>
                 </button>
                 <button
                   type="button"
-                  class="btn btn-danger btn-sm"
+                  class="btn btn-danger btn-sm btn-icon-sq"
                   disabled={proxyBusy}
                   onclick={() => onProxyStop?.(p.proxyPort)}
+                  title={t("ssmProxyStop")}
+                  aria-label={t("ssmProxyStop")}
                 >
-                  停止代理
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2" />
+                  </svg>
                 </button>
               </div>
             </div>
@@ -286,29 +325,52 @@
   </div>
 
   <div class="prereq-banner">
-    <span>前置条件：启动 SSM 端口转发前，需确保对应 AWS Profile 的 SSO 登录处于有效状态。</span>
+    <span>{t("ssmPrereq")}</span>
   </div>
 
   <div class="toolbar">
     <div class="toolbar-left">
       <span class="muted-text">
         {#if !showAllProfiles && selectedProfile}
-          当前 Profile: <strong>{selectedProfile}</strong>（{visibleTunnels.length} 个卡片）
+          Profile: <strong>{selectedProfile}</strong> ({visibleTunnels.length})
         {:else}
-          全部转发配置（共 {visibleTunnels.length} 个）
+          All ({visibleTunnels.length})
         {/if}
       </span>
       {#if selectedProfile}
         <button
-          class="btn btn-ghost btn-sm"
+          class="btn btn-ghost btn-sm btn-icon-sq"
           onclick={() => (showAllProfiles = !showAllProfiles)}
+          title={showAllProfiles ? t("ssmOnlyProfile", { profile: selectedProfile }) : t("ssmShowAll")}
+          aria-label={showAllProfiles ? t("ssmOnlyProfile", { profile: selectedProfile }) : t("ssmShowAll")}
         >
-          {showAllProfiles ? `仅看 ${selectedProfile}` : "显示全部"}
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {#if showAllProfiles}
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
+            {:else}
+              <rect x="3" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="3" width="7" height="7" rx="1" />
+              <rect x="3" y="14" width="7" height="7" rx="1" />
+              <rect x="14" y="14" width="7" height="7" rx="1" />
+            {/if}
+          </svg>
         </button>
       {/if}
     </div>
-    <button class="btn btn-ghost" onclick={() => (formOpen = !formOpen)}>
-      {formOpen ? "收起参数表单" : "+ 快速指定参数"}
+    <button
+      class="btn btn-ghost btn-sm btn-icon-sq"
+      onclick={() => (formOpen = !formOpen)}
+      title={formOpen ? t("ssmCollapseParams") : t("ssmQuickParams")}
+      aria-label={formOpen ? t("ssmCollapseParams") : t("ssmQuickParams")}
+    >
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if formOpen}
+          <line x1="5" y1="12" x2="19" y2="12" />
+        {:else}
+          <line x1="12" y1="5" x2="12" y2="19" />
+          <line x1="5" y1="12" x2="19" y2="12" />
+        {/if}
+      </svg>
     </button>
   </div>
 
@@ -348,9 +410,22 @@
           <input class="input" bind:value={form.target} placeholder="i-..." required />
         </label>
         <label class="field field-wide">
-          <span>Remote Host (RDS Endpoint)</span>
-          <input class="input" bind:value={form.remoteHost} required />
+          <span>SSM Document (转发模式)</span>
+          <select class="input" bind:value={form.documentName}>
+            <option value="AWS-StartPortForwardingSessionToRemoteHost">
+              AWS-StartPortForwardingSessionToRemoteHost (RDS / 远端主机)
+            </option>
+            <option value="AWS-StartPortForwardingSession">
+              AWS-StartPortForwardingSession (EC2 本机端口，如 JVM :9010)
+            </option>
+          </select>
         </label>
+        {#if !isLocalDoc(form.documentName)}
+          <label class="field field-wide">
+            <span>Remote Host (RDS Endpoint)</span>
+            <input class="input" bind:value={form.remoteHost} required />
+          </label>
+        {/if}
         <label class="field">
           <span>Remote Port</span>
           <input class="input" type="number" min="1" max="65535" bind:value={form.remotePort} required />
@@ -396,16 +471,21 @@
       {@const awsProf = findProfile(tunnel.profile)}
       {@const ssoBlocked = isSsoBlocked(awsProf)}
       {@const isSelected = selectedId === tunnel.id || expandedLogId === tunnel.id}
+      {@const isProd = isProdEnv(tunnel.profile, tunnel.label, tunnel.remoteHost)}
       <div
         class="item-card"
         class:is-active={tunnel.status === "connected"}
         class:is-starting={tunnel.status === "starting"}
         class:is-selected={isSelected}
+        class:is-prod-card={isProd}
         onclick={() => (selectedId = tunnel.id)}
         role="presentation"
       >
         <div class="item-main">
           <div class="item-title-row">
+            {#if isProd}
+              <span class="badge-prod">{t("prodEnvBadge")}</span>
+            {/if}
             <span class="item-title">{tunnel.label}</span>
             {#if tunnel.status === "connected"}
               <span class="badge badge-ok">已连接 · 127.0.0.1:{tunnel.localPort}</span>
@@ -425,11 +505,18 @@
               <span class="badge badge-err">SSO 已过期（需先登录）</span>
             {/if}
             <span class="tag">{tunnel.region}</span>
+            {#if tunnel.documentName === "AWS-StartPortForwardingSession"}
+              <span class="tag">EC2 Local</span>
+            {/if}
           </div>
 
           <div class="item-sub mono-sub">
-            {#if tunnel.isVirtualDefault && (!tunnel.target || !tunnel.remoteHost)}
-              尚未在 YAML 中配置 Target / Remote Host，请点击「改参」填写后启动或保存到 YAML 预设
+            {#if tunnel.isVirtualDefault && (!tunnel.target || (tunnel.documentName !== "AWS-StartPortForwardingSession" && !tunnel.remoteHost))}
+              尚未在 YAML 中配置 Target / Remote Host，请点击编辑填写后启动或保存到 YAML 预设
+            {:else if tunnel.documentName === "AWS-StartPortForwardingSession"}
+              127.0.0.1:{tunnel.localPort} → localhost:{tunnel.remotePort}
+              <span class="sep">·</span>
+              target: {tunnel.target}
             {:else}
               127.0.0.1:{tunnel.localPort} → {tunnel.remoteHost}:{tunnel.remotePort}
               <span class="sep">·</span>
@@ -442,60 +529,91 @@
           {/if}
         </div>
 
-        <div class="item-actions">
+        <div class="item-actions ssm-actions">
           {#if running}
             <button
-              class="btn btn-sm btn-danger"
-              onclick={() => onStop(tunnel.id)}
+              class="btn btn-sm btn-icon-sq btn-danger"
+              onclick={(e) => { e.stopPropagation(); onStop(tunnel.id); }}
               disabled={Boolean(busyMap[tunnel.id])}
+              title={t("ssmStopForward")}
+              aria-label={t("ssmStopForward")}
             >
-              停止
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
             </button>
           {:else}
             {#if ssoBlocked && !awsProf?.loggingIn}
               <button
-                class="btn btn-sm btn-primary"
-                onclick={() => onAwsLogin?.(tunnel.profile)}
+                class="btn btn-sm btn-icon-sq btn-primary"
+                onclick={(e) => { e.stopPropagation(); onAwsLogin?.(tunnel.profile); }}
+                title={`${t("ssoLoginBtn")} (${tunnel.profile})`}
+                aria-label={t("ssoLoginBtn")}
               >
-                先登录 {tunnel.profile}
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+                  <polyline points="10 17 15 12 10 7" />
+                  <line x1="15" y1="12" x2="3" y2="12" />
+                </svg>
               </button>
             {/if}
             <button
-              class="btn btn-sm {ssoBlocked ? 'btn-ghost' : 'btn-primary'}"
-              onclick={() => startFromTunnel(tunnel)}
+              class="btn btn-sm btn-icon-sq {ssoBlocked ? 'btn-ghost' : 'btn-primary'}"
+              onclick={(e) => { e.stopPropagation(); startFromTunnel(tunnel); }}
               disabled={Boolean(busyMap[tunnel.id]) || ssoBlocked}
-              title={ssoBlocked ? `前置条件未满足：请先完成 ${tunnel.profile} 的 AWS SSO 登录` : ""}
+              title={ssoBlocked ? `${t("ssmPrereq")} (${tunnel.profile})` : t("ssmStartForward")}
+              aria-label={t("ssmStartForward")}
             >
-              启动转发
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="5 3 19 12 5 21 5 3" />
+              </svg>
             </button>
           {/if}
           <button
-            class="btn btn-sm btn-ghost"
-            onclick={() => onCopyText(`127.0.0.1:${tunnel.localPort}`)}
-            title="复制本地地址"
+            class="btn btn-sm btn-icon-sq btn-ghost"
+            onclick={(e) => { e.stopPropagation(); onCopyText(`127.0.0.1:${tunnel.localPort}`); }}
+            title={t("ssmCopyAddr")}
+            aria-label={t("ssmCopyAddr")}
           >
-            复制地址
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+            </svg>
           </button>
           <button
-            class="btn btn-sm btn-ghost"
-            onclick={() => loadIntoForm(tunnel)}
+            class="btn btn-sm btn-icon-sq btn-ghost"
+            onclick={(e) => { e.stopPropagation(); loadIntoForm(tunnel); }}
+            title={t("ssmEditParams")}
+            aria-label={t("ssmEditParams")}
           >
-            改参
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+            </svg>
           </button>
           <button
-            class="btn btn-sm btn-ghost"
-            onclick={() => toggleLogs(tunnel.id)}
+            class="btn btn-sm btn-icon-sq btn-ghost"
+            onclick={(e) => { e.stopPropagation(); toggleLogs(tunnel.id); }}
+            title={t("ssmLogs")}
+            aria-label={t("ssmLogs")}
           >
-            {expandedLogId === tunnel.id ? "隐藏日志" : "日志"}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 17 10 11 4 5" />
+              <line x1="12" y1="19" x2="20" y2="19" />
+            </svg>
           </button>
           {#if !tunnel.isVirtualDefault && countForProfile(tunnel.profile) > 1}
             <button
-              class="btn btn-sm btn-danger"
-              onclick={() => onDelete?.(tunnel.id)}
+              class="btn btn-sm btn-icon-sq btn-danger"
+              onclick={(e) => { e.stopPropagation(); onDelete?.(tunnel.id); }}
               disabled={Boolean(busyMap[tunnel.id])}
-              title="删除该转发卡片并同步从 YAML 预设中移除"
+              title="Delete"
+              aria-label="Delete"
             >
-              删除
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+              </svg>
             </button>
           {/if}
         </div>
@@ -509,6 +627,40 @@
 </div>
 
 <style>
+  .ssm-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: nowrap;
+    margin-left: auto;
+  }
+  .btn-icon-sq {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 7px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+  .ssm-icon-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 7px;
+  }
+  .ssm-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .ssm-dot.is-off {
+    background: var(--muted);
+    opacity: 0.7;
+  }
+  .ssm-dot.is-on {
+    background: var(--ok);
+  }
   .proxy-panel {
     display: flex;
     flex-direction: column;

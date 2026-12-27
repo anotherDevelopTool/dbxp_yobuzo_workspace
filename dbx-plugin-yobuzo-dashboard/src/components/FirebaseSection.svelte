@@ -359,6 +359,9 @@
     },
   ];
 
+  import { t } from "../lib/i18n.svelte.js";
+  import { isProdEnv } from "../lib/env.js";
+
   let {
     envs = [],
     loading = false,
@@ -631,11 +634,28 @@
       共 {envs.length} 个环境（在 Connection 的「Firebase 证书文件路径」中配置多个 JSON 文件即可区分环境）
     </span>
     <div class="toolbar-actions">
-      <button class="btn btn-primary btn-sm" onclick={fetchAllTokens} disabled={loading || envs.length === 0}>
-        一键获取全部 Token
+      <button
+        class="btn btn-primary btn-sm btn-icon-sq"
+        onclick={fetchAllTokens}
+        disabled={loading || envs.length === 0}
+        title={t("fbFetchAllTokens")}
+        aria-label={t("fbFetchAllTokens")}
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
+        </svg>
       </button>
-      <button class="btn btn-ghost btn-sm" onclick={onRefreshEnvs} disabled={loading}>
-        {loading ? "加载中..." : "刷新环境"}
+      <button
+        class="btn btn-ghost btn-sm btn-icon-sq"
+        onclick={onRefreshEnvs}
+        disabled={loading}
+        title={t("fbRefreshEnvs")}
+        aria-label={t("fbRefreshEnvs")}
+      >
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v6h-6" />
+        </svg>
       </button>
     </div>
   </div>
@@ -649,9 +669,11 @@
     <div class="env-tabs" role="tablist">
       {#each envs as env (env.id)}
         {@const ts = tokenStateMap[env.id] || {}}
+        {@const envIsProd = isProdEnv(env.envName, env.projectId)}
         <button
           class="env-tab"
           class:active={activeEnv?.id === env.id}
+          class:is-prod-tab={envIsProd}
           onclick={() => (activeEnvId = env.id)}
           role="tab"
           aria-selected={activeEnv?.id === env.id}
@@ -661,6 +683,9 @@
             class:dot-ok={Boolean(ts.accessToken)}
             class:dot-err={!env.valid || Boolean(ts.error)}
           ></span>
+          {#if envIsProd}
+            <span class="badge-prod">{t("prodEnvBadge")}</span>
+          {/if}
           <span>{env.envName}</span>
           {#if env.projectId}
             <span class="env-pid">{env.projectId}</span>
@@ -670,13 +695,20 @@
     </div>
 
     {#if activeEnv}
+      {@const activeIsProd = isProdEnv(activeEnv.envName, activeEnv.projectId)}
       {@const quickParsed = parsePayloadSafe(activeEnv.id)}
       {@const envApp = appForEnv(activeEnv)}
       {@const visibleTemplates = templatesForEnv(activeEnv)}
       {@const selectedTplId = selectedTemplateMap[activeEnv.id] || ""}
       {@const selectedTpl = visibleTemplates.find((t) => t.id === selectedTplId) || visibleTemplates[0] || null}
 
-      <div class="env-detail">
+      <div class="env-detail" class:is-prod-detail={activeIsProd}>
+        {#if activeIsProd}
+          <div class="fb-prod-warn" role="alert">
+            <span class="badge-prod">{t("prodEnvBadge")}</span>
+            <span>{t("prodFirebaseWarn")}</span>
+          </div>
+        {/if}
         <div class="subcard">
           <div class="subcard-head">
             <div>
@@ -690,18 +722,27 @@
             </div>
             <div class="subcard-actions">
               <button
-                class="btn btn-primary btn-sm"
+                class="btn btn-primary btn-sm btn-icon-sq"
                 onclick={() => fetchTokenForEnv(activeEnv)}
                 disabled={!activeEnv.valid || activeTokenState.loading}
+                title={activeTokenState.accessToken ? t("fbRefreshToken") : t("fbFetchToken")}
+                aria-label={activeTokenState.accessToken ? t("fbRefreshToken") : t("fbFetchToken")}
               >
-                {activeTokenState.loading ? "获取中..." : activeTokenState.accessToken ? "刷新 Token" : "获取 Token"}
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
+                </svg>
               </button>
               {#if activeTokenState.accessToken}
                 <button
-                  class="btn btn-ghost btn-sm"
+                  class="btn btn-ghost btn-sm btn-icon-sq"
                   onclick={() => onCopyText(activeTokenState.accessToken)}
+                  title={t("fbCopyToken")}
+                  aria-label={t("fbCopyToken")}
                 >
-                  复制 Token
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
                 </button>
               {/if}
             </div>
@@ -778,9 +819,17 @@
         <div class="two-col">
           <div class="subcard">
             <div class="subcard-head">
-              <strong>FCM v1 快速推送调用 (messages:send)</strong>
-              <button class="btn btn-ghost btn-sm" onclick={() => formatJson(activeEnv.id)}>
-                格式化 JSON
+              <strong>FCM v1 (messages:send)</strong>
+              <button
+                class="btn btn-ghost btn-sm btn-icon-sq"
+                onclick={() => formatJson(activeEnv.id)}
+                title={t("fbFormatJson")}
+                aria-label={t("fbFormatJson")}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M8 5a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2" />
+                  <path d="M16 5a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2" />
+                </svg>
               </button>
             </div>
 
@@ -838,11 +887,16 @@
 
             <div class="send-bar">
               <button
-                class="btn btn-primary"
+                class="btn btn-primary btn-icon-sq"
                 onclick={() => handleSend(activeEnv)}
                 disabled={!activeEnv.valid || activeSendState.loading}
+                title={activeSendState.loading ? t("fbSending") : t("fbSend")}
+                aria-label={t("fbSend")}
               >
-                {activeSendState.loading ? "发送中..." : "发送推送 (Send FCM)"}
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="22" y1="2" x2="11" y2="13" />
+                  <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                </svg>
               </button>
               {#if activeSendState.status}
                 <span class={activeSendState.success ? "badge-ok" : "badge-err"}>
@@ -866,9 +920,17 @@
 
           <div class="subcard log-card">
             <div class="subcard-head">
-              <strong>执行过程日志 ({activeLogs.length})</strong>
-              <button class="btn btn-ghost btn-sm" onclick={() => clearLogs(activeEnv.id)}>
-                清空日志
+              <strong>Logs ({activeLogs.length})</strong>
+              <button
+                class="btn btn-ghost btn-sm btn-icon-sq"
+                onclick={() => clearLogs(activeEnv.id)}
+                title={t("fbClearLogs")}
+                aria-label={t("fbClearLogs")}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 6 5 6 21 6" />
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                </svg>
               </button>
             </div>
             <div class="log-list">
@@ -892,6 +954,37 @@
 </div>
 
 <style>
+  .env-tab.is-prod-tab {
+    border-color: rgba(239, 68, 68, 0.55);
+  }
+  .env-tab.is-prod-tab.active {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: var(--err);
+  }
+  .fb-prod-warn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.55);
+    color: var(--err);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .env-detail.is-prod-detail > .subcard:first-of-type {
+    border-color: rgba(239, 68, 68, 0.55);
+    border-left: 4px solid var(--err);
+  }
+  .btn-icon-sq {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 7px;
+    min-width: 28px;
+    min-height: 28px;
+  }
   .section-body {
     display: flex;
     flex-direction: column;

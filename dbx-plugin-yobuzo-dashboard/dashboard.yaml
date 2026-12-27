@@ -52,23 +52,138 @@ presets:
     remotePort: 3306
     localPort: 3305
     notes: 127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306
+  - id: custom-rds
+    label: jvm
+    profile: new-staging
+    region: ap-northeast-1
+    target: i-01ec0d93f554fe3b4
+    remoteHost: ''
+    remotePort: 9010
+    localPort: 9010
+    documentName: AWS-StartPortForwardingSession
+    notes: 127.0.0.1:9010 -> i-01ec0d93f554fe3b4:9010 (StartPortForwardingSession)
   salesforce:
     defaultOpenPath: ''
     hideExpiredScratch: false
     pinnedAliases: []
     customLoginUrls:
-      - label: Production
-        url: https://login.salesforce.com
-      - label: Sandbox
-        url: https://test.salesforce.com
+    - label: Production
+      url: https://login.salesforce.com
+    - label: Sandbox
+      url: https://test.salesforce.com
     quickPaths:
-      - label: Setup 首页
-        path: /lightning/setup/SetupOneHome/home
-      - label: Object Manager
-        path: /lightning/setup/ObjectManager/home
-      - label: Apex Classes
-        path: /lightning/setup/ApexClasses/home
-      - label: Debug Logs
-        path: /lightning/setup/ApexDebugLogs/home
-      - label: Developer Console
-        path: /_ui/common/apex/debug/ApexCSIPage
+    - label: Setup 首页
+      path: /lightning/setup/SetupOneHome/home
+    - label: Object Manager
+      path: /lightning/setup/ObjectManager/home
+    - label: Apex Classes
+      path: /lightning/setup/ApexClasses/home
+    - label: Debug Logs
+      path: /lightning/setup/ApexDebugLogs/home
+    - label: Developer Console
+      path: /_ui/common/apex/debug/ApexCSIPage
+monitorBoards:
+  new-staging:
+    region: ap-northeast-1
+    hours: 24
+    widgets:
+    - id: jvm-my5k456i-7lq3
+      kind: jvm_prometheus
+      title: JVM Prometheus 监控
+      subtitle: http://127.0.0.1:9010/metrics
+      colSpan: 12
+      config:
+        url: http://127.0.0.1:9010/metrics
+    - id: ec2-cpu-my5k691z-j94a
+      kind: cloudwatch_metric
+      title: EC2 · yobuzo-staging-appserver-al2023-1a · CPUUtilization
+      subtitle: i-01ec0d93f554fe3b4 (t4g.small)
+      colSpan: 6
+      config:
+        dimensions:
+          InstanceId: i-01ec0d93f554fe3b4
+        metricName: CPUUtilization
+        namespace: AWS/EC2
+        resourceLabel: EC2 · yobuzo-staging-appserver-al2023-1a
+        scale: 1
+        unit: '%'
+    - id: ec2-cpu-my5k6mm4-o6eu
+      kind: cloudwatch_metric
+      title: EC2 · yobuzo-staging-appserver-al2023-1a · NetworkOut
+      subtitle: i-01ec0d93f554fe3b4 (t4g.small)
+      colSpan: 6
+      config:
+        dimensions:
+          InstanceId: i-01ec0d93f554fe3b4
+        metricName: NetworkOut
+        namespace: AWS/EC2
+        resourceLabel: EC2 · yobuzo-staging-appserver-al2023-1a
+        scale: 0.0009765625
+        unit: ' KiB'
+    - id: logs-my5k7rt8-ojkh
+      kind: cloudwatch_logs
+      title: Logs · /ecs/staging-server-container-2
+      subtitle: Filter · 最近 60m
+      colSpan: 12
+      config:
+        limit: 50
+        logGroup: /ecs/staging-server-container-2
+        minutes: 60
+        mode: filter
+        pattern: ''
+    - id: logs-my5kl9h8-jo0r
+      kind: cloudwatch_logs
+      title: CloudWatch Logs 检索
+      subtitle: Filter · 最近 60m
+      colSpan: 12
+      config:
+        limit: 50
+        logGroup: ''
+        minutes: 60
+        mode: filter
+        pattern: ''
+  new-staging-readonly:
+    region: ap-northeast-1
+    hours: 6
+    widgets:
+    - id: ecs-cpu-my5ugx00-iqy0
+      kind: cloudwatch_metric
+      title: ECS · staging-server-container-2 · CPUUtilization
+      subtitle: default/staging-server-container-2
+      colSpan: 4
+      config:
+        dimensions:
+          ClusterName: default
+          ServiceName: staging-server-container-2
+        metricName: CPUUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · staging-server-container-2
+        scale: 1
+        unit: '%'
+    - id: ecs-mem-my5ugx00-chm8
+      kind: cloudwatch_metric
+      title: ECS · staging-server-container-2 · MemoryUtilization
+      subtitle: default/staging-server-container-2
+      colSpan: 4
+      config:
+        dimensions:
+          ClusterName: default
+          ServiceName: staging-server-container-2
+        metricName: MemoryUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · staging-server-container-2
+        scale: 1
+        unit: '%'
+    - id: api-my5l9r06-1c0p
+      kind: api_latency
+      title: API 调用与响应耗时 · /ecs/staging-server-container-2
+      subtitle: 2026/12/24 15:39:16 → 2026/12/24 15:45:16
+      colSpan: 4
+      config:
+        endTime: 2026-12-24T07:45:16.000Z
+        excludeHealthCheck: false
+        logGroup: /ecs/staging-server-container-2
+        minutes: 1440
+        pathFilter: ''
+        startTime: 2026-12-24T07:39:16.000Z
+        timeMode: absolute

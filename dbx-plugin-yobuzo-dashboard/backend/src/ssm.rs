@@ -22,9 +22,12 @@ pub struct TunnelParams {
     pub profile: String,
     pub region: String,
     pub target: String,
+    #[serde(default)]
     pub remote_host: String,
     pub remote_port: u16,
     pub local_port: u16,
+    #[serde(default)]
+    pub document_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,12 +41,43 @@ pub struct TunnelStatusInfo {
     pub remote_host: String,
     pub remote_port: u16,
     pub local_port: u16,
+    pub document_name: String,
     /// "stopped" | "starting" | "connected" | "error"
     pub status: String,
     pub pid: Option<u32>,
     pub started_at: Option<String>,
     pub last_error: Option<String>,
     pub logs: Vec<String>,
+}
+
+pub fn resolve_ssm_document(params: &TunnelParams) -> (&'static str, String) {
+    let explicit = params
+        .document_name
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("");
+    let host_trim = params.remote_host.trim();
+    let use_local = explicit == "AWS-StartPortForwardingSession"
+        || (explicit.is_empty()
+            && (host_trim.is_empty() || host_trim == "127.0.0.1" || host_trim == "localhost"));
+
+    if use_local {
+        (
+            "AWS-StartPortForwardingSession",
+            format!(
+                "portNumber=\"{}\",localPortNumber=\"{}\"",
+                params.remote_port, params.local_port
+            ),
+        )
+    } else {
+        (
+            "AWS-StartPortForwardingSessionToRemoteHost",
+            format!(
+                "portNumber=\"{}\",localPortNumber=\"{}\",host=\"{}\"",
+                params.remote_port, params.local_port, host_trim
+            ),
+        )
+    }
 }
 
 struct TunnelEntry {
@@ -83,9 +117,32 @@ impl TunnelManager {
                     info.remote_host = preset.remote_host.clone();
                     info.remote_port = preset.remote_port;
                     info.local_port = preset.local_port;
+                    let tmp = TunnelParams {
+                        id: preset.id.clone(),
+                        label: preset.label.clone(),
+                        profile: preset.profile.clone(),
+                        region: preset.region.clone(),
+                        target: preset.target.clone(),
+                        remote_host: preset.remote_host.clone(),
+                        remote_port: preset.remote_port,
+                        local_port: preset.local_port,
+                        document_name: preset.document_name.clone(),
+                    };
+                    info.document_name = resolve_ssm_document(&tmp).0.to_string();
                 }
                 result.push(info);
             } else {
+                let tmp = TunnelParams {
+                    id: preset.id.clone(),
+                    label: preset.label.clone(),
+                    profile: preset.profile.clone(),
+                    region: preset.region.clone(),
+                    target: preset.target.clone(),
+                    remote_host: preset.remote_host.clone(),
+                    remote_port: preset.remote_port,
+                    local_port: preset.local_port,
+                    document_name: preset.document_name.clone(),
+                };
                 result.push(TunnelStatusInfo {
                     id: preset.id.clone(),
                     label: preset.label.clone(),
@@ -95,6 +152,7 @@ impl TunnelManager {
                     remote_host: preset.remote_host.clone(),
                     remote_port: preset.remote_port,
                     local_port: preset.local_port,
+                    document_name: resolve_ssm_document(&tmp).0.to_string(),
                     status: "stopped".to_string(),
                     pid: None,
                     started_at: None,
@@ -122,15 +180,17 @@ impl TunnelManager {
         params: TunnelParams,
         emitter: PluginEmitter,
     ) -> Result<TunnelStatusInfo, PluginError> {
+        let (doc_name, param_arg) = resolve_ssm_document(&params);
         if params.id.trim().is_empty()
             || params.profile.trim().is_empty()
             || params.region.trim().is_empty()
             || params.target.trim().is_empty()
-            || params.remote_host.trim().is_empty()
+            || (doc_name == "AWS-StartPortForwardingSessionToRemoteHost"
+                && params.remote_host.trim().is_empty())
         {
             return Err(PluginError::new(
                 -32602,
-                "Profile、Region、Target、Remote Host 不能为空",
+                "Profile、Region、Target（以及远端转发时的 Remote Host）不能为空",
             ));
         }
 
@@ -156,11 +216,6 @@ impl TunnelManager {
             ));
         }
 
-        let param_arg = format!(
-            "portNumber=\"{}\",localPortNumber=\"{}\",host=\"{}\"",
-            params.remote_port, params.local_port, params.remote_host
-        );
-
         let mut cmd = hidden_command(aws_cli);
         cmd.args([
             "ssm",
@@ -172,7 +227,7 @@ impl TunnelManager {
             "--target",
             &params.target,
             "--document-name",
-            "AWS-StartPortForwardingSessionToRemoteHost",
+            doc_name,
             "--parameters",
             &param_arg,
         ])
@@ -188,6 +243,12 @@ impl TunnelManager {
         let started_at = Utc::now().to_rfc3339();
         let tunnel_id = params.id.clone();
 
+        let target_desc = if doc_name == "AWS-StartPortForwardingSession" {
+            format!("localhost:{}", params.remote_port)
+        } else {
+            format!("{}:{}", params.remote_host, params.remote_port)
+        };
+
         let initial_entry = TunnelEntry {
             params: params.clone(),
             status: "starting".to_string(),
@@ -195,11 +256,11 @@ impl TunnelManager {
             started_at: Some(started_at.clone()),
             last_error: None,
             logs: VecDeque::from([format!(
-                "[{}] 启动转发: 127.0.0.1:{} -> {}:{} (target={}, profile={})",
+                "[{}] 启动转发 ({}): 127.0.0.1:{} -> {} (target={}, profile={})",
                 started_at,
+                doc_name,
                 params.local_port,
-                params.remote_host,
-                params.remote_port,
+                target_desc,
                 params.target,
                 params.profile
             )]),
@@ -404,6 +465,7 @@ impl TunnelManager {
             remote_host: entry.params.remote_host.clone(),
             remote_port: entry.params.remote_port,
             local_port: entry.params.local_port,
+            document_name: resolve_ssm_document(&entry.params).0.to_string(),
             status: entry.status.clone(),
             pid: entry.pid,
             started_at: entry.started_at.clone(),
@@ -416,5 +478,46 @@ impl TunnelManager {
 impl Drop for TunnelManager {
     fn drop(&mut self) {
         self.stop_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_ssm_document, TunnelParams};
+
+    #[test]
+    fn resolves_local_and_remote_ssm_documents() {
+        let local = TunnelParams {
+            id: "jvm".into(),
+            label: "JVM 9010".into(),
+            profile: "new-staging".into(),
+            region: "ap-northeast-1".into(),
+            target: "i-01ec0d93f554fe3b4".into(),
+            remote_host: "".into(),
+            remote_port: 9010,
+            local_port: 9010,
+            document_name: Some("AWS-StartPortForwardingSession".into()),
+        };
+        let (doc, args) = resolve_ssm_document(&local);
+        assert_eq!(doc, "AWS-StartPortForwardingSession");
+        assert_eq!(args, "portNumber=\"9010\",localPortNumber=\"9010\"");
+
+        let remote = TunnelParams {
+            id: "rds".into(),
+            label: "RDS".into(),
+            profile: "new-staging".into(),
+            region: "ap-northeast-1".into(),
+            target: "i-01ec0d93f554fe3b4".into(),
+            remote_host: "yobuzo-staging-rds01.xxx.rds.amazonaws.com".into(),
+            remote_port: 3306,
+            local_port: 3305,
+            document_name: None,
+        };
+        let (rdoc, rargs) = resolve_ssm_document(&remote);
+        assert_eq!(rdoc, "AWS-StartPortForwardingSessionToRemoteHost");
+        assert_eq!(
+            rargs,
+            "portNumber=\"3306\",localPortNumber=\"3305\",host=\"yobuzo-staging-rds01.xxx.rds.amazonaws.com\""
+        );
     }
 }

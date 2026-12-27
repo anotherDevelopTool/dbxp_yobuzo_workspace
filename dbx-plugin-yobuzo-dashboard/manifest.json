@@ -11,7 +11,7 @@
     "dbx": ">=0.5.68",
     "host_api": "1"
   },
-  "permissions": ["host.events"],
+  "permissions": ["host.events", "host.connections:read", "host.data:read"],
   "entrypoints": {
     "backend": {
       "protocol_versions": [1],

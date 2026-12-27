@@ -1,5 +1,7 @@
 <script>
   import QRCode from "qrcode";
+  import { t } from "../lib/i18n.svelte.js";
+  import { isProdEnv } from "../lib/env.js";
 
   const ENV_HOSTS = {
     staging: {
@@ -203,19 +205,33 @@
   <div class="qr-env-bar">
     <div class="env-switch">
       {#each Object.values(ENV_HOSTS) as env (env.id)}
+        {@const envIsProd = isProdEnv(env.id, env.label, env.host)}
         <button
           type="button"
           class="env-pill"
           class:active={activeEnv === env.id}
+          class:is-prod-pill={envIsProd}
           onclick={() => selectEnv(env.id)}
         >
+          {#if envIsProd}
+            <span class="badge-prod">PROD</span>
+          {/if}
           <span>{env.label}</span>
           <code>{env.host.replace("https://", "")}</code>
         </button>
       {/each}
     </div>
-    <button type="button" class="btn btn-ghost btn-sm" onclick={resetCurrentTemplate}>
-      重置当前模板参数
+    <button
+      type="button"
+      class="btn btn-ghost btn-sm btn-icon-sq"
+      onclick={resetCurrentTemplate}
+      title={t("qrResetParams")}
+      aria-label={t("qrResetParams")}
+    >
+      <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+        <path d="M3 3v5h5" />
+      </svg>
     </button>
   </div>
 
@@ -287,24 +303,51 @@
       <div class="qr-actions">
         <button
           type="button"
-          class="btn btn-primary btn-sm"
+          class="btn btn-primary btn-sm btn-icon-sq"
           onclick={() => onCopyText?.(effectiveUrl)}
+          title={t("qrCopyUrl")}
+          aria-label={t("qrCopyUrl")}
         >
-          复制 URL
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
         </button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={copyPng} disabled={!qrDataUrl}>
-          复制二维码图片
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm btn-icon-sq"
+          onclick={copyPng}
+          disabled={!qrDataUrl}
+          title={t("qrCopyPng")}
+          aria-label={t("qrCopyPng")}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <polyline points="21 15 16 10 5 21" />
+          </svg>
         </button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick={downloadPng} disabled={!qrDataUrl}>
-          下载 PNG
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm btn-icon-sq"
+          onclick={downloadPng}
+          disabled={!qrDataUrl}
+          title={t("qrDownloadPng")}
+          aria-label={t("qrDownloadPng")}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
         </button>
       </div>
     </div>
 
-    <div class="subcard qr-preview-card">
+    <div class="subcard qr-preview-card" class:is-prod-preview={isProdEnv(activeEnv)}>
       <div class="subcard-head">
-        <strong>二维码预览</strong>
-        <span class="badge badge-info">{activeEnv.toUpperCase()}</span>
+        <strong>{t("qrPreview")}</strong>
+        <span class={isProdEnv(activeEnv) ? "badge-prod" : "badge badge-info"}>{activeEnv.toUpperCase()}</span>
       </div>
       {#if qrError}
         <div class="err-box">{qrError}</div>
@@ -321,6 +364,25 @@
 </div>
 
 <style>
+  .env-pill.is-prod-pill {
+    border-color: rgba(239, 68, 68, 0.55);
+  }
+  .env-pill.is-prod-pill.active {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: var(--err);
+  }
+  .qr-preview-card.is-prod-preview {
+    border-color: rgba(239, 68, 68, 0.65);
+    border-left: 4px solid var(--err);
+  }
+  .btn-icon-sq {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 7px;
+    min-width: 28px;
+    min-height: 28px;
+  }
   .qr-body {
     display: flex;
     flex-direction: column;
