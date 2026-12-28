@@ -100,7 +100,7 @@
         </svg>
       </button>
       <button type="button" class="btn btn-ghost btn-xs" onclick={onToggleWidth}>
-        {(widget.colSpan || 6) >= 12 ? t("fullWidth") : (widget.colSpan || 6) <= 4 ? t("thirdWidth") : t("halfWidth")}
+        {(widget.colSpan || 30) === 60 ? "1/1" : (widget.colSpan || 30) === 30 ? "1/2" : (widget.colSpan || 30) === 20 ? "1/3" : (widget.colSpan || 30) === 15 ? "1/4" : (widget.colSpan || 30) === 12 ? "1/5" : (widget.colSpan || 30) === 10 ? "1/6" : `${Math.round(((widget.colSpan || 30) / 60) * 100)}%`}
       </button>
       <button type="button" class="btn btn-ghost btn-xs mon-del" onclick={onRemove}>✕</button>
     </div>

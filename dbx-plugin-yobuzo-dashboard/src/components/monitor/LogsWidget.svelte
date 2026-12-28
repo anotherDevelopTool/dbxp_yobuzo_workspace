@@ -1,5 +1,6 @@
 <script>
   import { t } from "../../lib/i18n.svelte.js";
+  import { extractPodIpFromMessage, podTagStyle, shortStreamId } from "../../lib/podBadge.js";
   import AwsServiceIcon from "./AwsServiceIcon.svelte";
   import TimeRangePicker from "./TimeRangePicker.svelte";
 
@@ -24,7 +25,39 @@
   let draftEndTime = $state("");
   let draftLimit = $state(50);
   let expandedIdx = $state(-1);
+  let selectedPodIp = $state("");
   let initialized = $state(false);
+
+  let parsedEvents = $derived.by(() => {
+    const raw = data?.events || [];
+    return raw.map((ev) => {
+      const { podIp, body } = extractPodIpFromMessage(ev.message);
+      return {
+        ...ev,
+        podIp,
+        body: podIp ? body : ev.message,
+        streamShort: shortStreamId(ev.logStreamName),
+      };
+    });
+  });
+
+  let availablePods = $derived.by(() => {
+    const counts = new Map();
+    for (const ev of parsedEvents) {
+      if (!ev.podIp) continue;
+      counts.set(ev.podIp, (counts.get(ev.podIp) || 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  });
+
+  let visibleEvents = $derived(
+    selectedPodIp ? parsedEvents.filter((ev) => ev.podIp === selectedPodIp) : parsedEvents
+  );
+
+  function togglePodFilter(podIp) {
+    selectedPodIp = selectedPodIp === podIp ? "" : podIp;
+    expandedIdx = -1;
+  }
 
   $effect(() => {
     if (!initialized) {
@@ -98,7 +131,7 @@
     </div>
     <div class="mon-widget-actions">
       <button type="button" class="btn btn-ghost btn-xs" onclick={onToggleWidth}>
-        {(widget.colSpan || 6) >= 12 ? t("fullWidth") : (widget.colSpan || 6) <= 4 ? t("thirdWidth") : t("halfWidth")}
+        {(widget.colSpan || 30) === 60 ? "1/1" : (widget.colSpan || 30) === 30 ? "1/2" : (widget.colSpan || 30) === 20 ? "1/3" : (widget.colSpan || 30) === 15 ? "1/4" : (widget.colSpan || 30) === 12 ? "1/5" : (widget.colSpan || 30) === 10 ? "1/6" : `${Math.round(((widget.colSpan || 30) / 60) * 100)}%`}
       </button>
       <button type="button" class="btn btn-ghost btn-xs mon-del" onclick={onRemove}>✕</button>
     </div>
@@ -172,15 +205,41 @@
     <div class="logs-meta">
       <span>{t("logsStatus")}: {data.status}</span>
       <span>{t("logsMatched", { n: data.count })}</span>
+      {#if selectedPodIp}
+        <span>→ {visibleEvents.length}</span>
+      {/if}
       {#if payloadSizeKb}
         <span class="logs-cap-tag">{payloadSizeKb} KB</span>
       {/if}
     </div>
-    {#if (data.events || []).length === 0}
+    {#if availablePods.length > 0}
+      <div class="pod-filter-bar">
+        <button
+          type="button"
+          class="pod-chip"
+          class:is-active={!selectedPodIp}
+          onclick={() => (selectedPodIp = "")}
+        >
+          All Pods ({parsedEvents.length})
+        </button>
+        {#each availablePods as [podIp, cnt] (podIp)}
+          <button
+            type="button"
+            class="pod-chip is-colored"
+            class:is-active={selectedPodIp === podIp}
+            style={podTagStyle(podIp)}
+            onclick={() => togglePodFilter(podIp)}
+          >
+            {podIp} <span class="pod-cnt">({cnt})</span>
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if visibleEvents.length === 0}
       <div class="mon-empty-box">{t("logsEmpty")}</div>
     {:else}
       <div class="logs-list">
-        {#each data.events as ev, i}
+        {#each visibleEvents as ev, i}
           <div
             class="log-line"
             class:expanded={expandedIdx === i}
@@ -190,7 +249,19 @@
             onkeydown={(e) => e.key === "Enter" && (expandedIdx = expandedIdx === i ? -1 : i)}
           >
             <span class="log-ts">{fmtTs(ev.timestamp)}</span>
-            <span class="log-msg">{ev.message}</span>
+            {#if ev.podIp}
+              <button
+                type="button"
+                class="pod-badge"
+                class:is-active={selectedPodIp === ev.podIp}
+                style={podTagStyle(ev.podIp)}
+                title={ev.logStreamName ? `Pod ${ev.podIp}\nStream: ${ev.logStreamName}` : `Pod ${ev.podIp}`}
+                onclick={(e) => { e.stopPropagation(); togglePodFilter(ev.podIp); }}
+              >{ev.podIp}</button>
+            {:else if ev.streamShort}
+              <span class="pod-stream-tag" title={ev.logStreamName}>{ev.streamShort}</span>
+            {/if}
+            <span class="log-msg">{ev.body}</span>
           </div>
         {/each}
       </div>
@@ -246,6 +317,30 @@
   }
   .log-line:hover { background: rgba(59, 130, 246, 0.08); }
   .log-ts { flex-shrink: 0; color: var(--accent); font-variant-numeric: tabular-nums; }
+  .pod-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .pod-chip {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 8px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600; font-family: ui-monospace, monospace;
+    border: 1px solid var(--border); background: var(--card); color: var(--muted);
+    cursor: pointer; transition: all 0.15s ease;
+  }
+  .pod-chip.is-active { background: var(--text); color: var(--panel); border-color: var(--text); }
+  .pod-chip.is-colored { color: var(--pod-fg); background: var(--pod-bg); border-color: var(--pod-border); }
+  .pod-chip.is-colored.is-active { color: #fff; background: var(--pod-fg); border-color: var(--pod-fg); }
+  .pod-cnt { opacity: 0.85; font-weight: 500; }
+  .pod-badge {
+    flex-shrink: 0; padding: 0 5px; border-radius: 999px;
+    font-size: 10px; font-weight: 700; font-family: ui-monospace, monospace;
+    border: 1px solid var(--pod-border); background: var(--pod-bg); color: var(--pod-fg);
+    cursor: pointer; line-height: 1.4;
+  }
+  .pod-badge.is-active { color: #fff; background: var(--pod-fg); border-color: var(--pod-fg); }
+  .pod-stream-tag {
+    flex-shrink: 0; padding: 0 4px; border-radius: 4px;
+    font-size: 10px; font-family: ui-monospace, monospace;
+    border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+  }
   .log-msg {
     min-width: 0;
     color: var(--text);

@@ -1,4 +1,5 @@
 mod aws;
+mod aws_api;
 mod config;
 mod firebase;
 mod mcp;
@@ -8,6 +9,7 @@ mod process_util;
 mod proxy;
 mod salesforce;
 mod scope;
+mod sf_api;
 mod ssm;
 
 use dbx_plugin_sdk::{PluginMetadata, PluginServer};

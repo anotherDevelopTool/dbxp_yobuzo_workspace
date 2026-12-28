@@ -67,6 +67,8 @@ pub struct SettingsConfig {
     pub aws_cli_path: String,
     #[serde(default = "default_sf_cli")]
     pub sf_cli_path: String,
+    #[serde(default)]
+    pub api_catalog_path: String,
     #[serde(default = "default_poll_interval")]
     pub aws_poll_interval_sec: u64,
     #[serde(default = "default_theme")]
@@ -94,6 +96,7 @@ impl Default for SettingsConfig {
         Self {
             aws_cli_path: default_aws_cli(),
             sf_cli_path: default_sf_cli(),
+            api_catalog_path: String::new(),
             aws_poll_interval_sec: default_poll_interval(),
             theme: default_theme(),
         }

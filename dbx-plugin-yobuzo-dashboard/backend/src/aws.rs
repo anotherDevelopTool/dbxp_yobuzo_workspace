@@ -232,11 +232,12 @@ impl AwsLoginManager {
             }
         }
 
-        // Put presets first, then remaining profiles alphabetically
+        // Sort all profiles alphabetically by profile name (case-insensitive)
         let mut result: Vec<AwsProfileStatus> = merged.into_values().collect();
         result.sort_by(|a, b| {
-            b.is_preset
-                .cmp(&a.is_preset)
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
                 .then_with(|| a.name.cmp(&b.name))
         });
         result

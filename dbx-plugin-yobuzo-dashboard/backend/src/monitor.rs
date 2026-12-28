@@ -958,11 +958,26 @@ struct ApiCallRecord {
     method: String,
     path: String,
     ip: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pod_ip: String,
     source: String,
     start: String,
     end: String,
     start_ms: i64,
     dur_ms: i64,
+}
+
+fn extract_pod_ip(msg: &str) -> String {
+    let trimmed = msg.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let candidate = rest[..end].trim();
+            if !candidate.is_empty() && candidate.parse::<std::net::IpAddr>().is_ok() {
+                return candidate.to_string();
+            }
+        }
+    }
+    String::new()
 }
 
 fn parse_app_timestamp_ms(ts_str: &str) -> Option<i64> {
@@ -1039,7 +1054,7 @@ fn compute_api_log_stats(
     path_filter: &str,
     exclude_health_check: bool,
 ) -> Value {
-    let mut pending: HashMap<(String, String, String, String, String), Vec<(i64, i64, String, String)>> =
+    let mut pending: HashMap<(String, String, String, String, String, String), Vec<(i64, i64, String, String)>> =
         HashMap::new();
     let mut calls: Vec<ApiCallRecord> = Vec::new();
     let mut unmatched_end: usize = 0;
@@ -1047,6 +1062,7 @@ fn compute_api_log_stats(
     let filter_lower = path_filter.trim().to_ascii_lowercase();
 
     for (ev_ts_ms, msg) in events {
+        let pod_ip = extract_pod_ip(msg);
         let Some((ts_str, thread, ip, path, method, req_id, kind, src)) = parse_api_line(msg.trim())
         else {
             continue;
@@ -1058,7 +1074,14 @@ fn compute_api_log_stats(
             continue;
         }
         let ts_ms = parse_app_timestamp_ms(&ts_str).unwrap_or(*ev_ts_ms);
-        let key = (thread, ip.clone(), path.clone(), method.clone(), req_id);
+        let key = (
+            pod_ip.clone(),
+            thread,
+            ip.clone(),
+            path.clone(),
+            method.clone(),
+            req_id,
+        );
         if kind == "start" {
             pending
                 .entry(key)
@@ -1072,6 +1095,7 @@ fn compute_api_log_stats(
                     method,
                     path,
                     ip,
+                    pod_ip,
                     source: s_src,
                     start: s_str,
                     end: ts_str,
@@ -1163,11 +1187,13 @@ fn compute_api_log_stats(
 
     let mut ip_catalog: Vec<String> = Vec::new();
     let mut ip_index_map: HashMap<String, usize> = HashMap::new();
+    let mut pod_catalog: Vec<String> = Vec::new();
+    let mut pod_index_map: HashMap<String, usize> = HashMap::new();
     calls.sort_by_key(|c| c.start_ms);
 
     let max_points = 8000usize;
     let skip = calls.len().saturating_sub(max_points);
-    let mut call_points: Vec<[i64; 4]> = Vec::with_capacity(calls.len().min(max_points));
+    let mut call_points: Vec<[i64; 5]> = Vec::with_capacity(calls.len().min(max_points));
     for c in calls.iter().skip(skip) {
         let api_idx = *api_index_map
             .get(&(c.method.clone(), c.path.clone()))
@@ -1180,7 +1206,17 @@ fn compute_api_log_stats(
             ip_index_map.insert(c.ip.clone(), idx);
             idx
         };
-        call_points.push([c.start_ms, c.dur_ms, api_idx as i64, ip_idx as i64]);
+        let pod_idx: i64 = if c.pod_ip.is_empty() {
+            -1
+        } else if let Some(&idx) = pod_index_map.get(&c.pod_ip) {
+            idx as i64
+        } else {
+            let idx = pod_catalog.len();
+            pod_catalog.push(c.pod_ip.clone());
+            pod_index_map.insert(c.pod_ip.clone(), idx);
+            idx as i64
+        };
+        call_points.push([c.start_ms, c.dur_ms, api_idx as i64, ip_idx as i64, pod_idx]);
     }
 
     calls.reverse(); // newest first
@@ -1193,6 +1229,7 @@ fn compute_api_log_stats(
         "overall": overall,
         "byApi": api_rows,
         "ipCatalog": ip_catalog,
+        "podCatalog": pod_catalog,
         "callPoints": call_points,
         "recentCalls": recent,
     })
@@ -1523,6 +1560,7 @@ fn analyze_single_lambda_logs(
     const MAX_REPORTS: usize = 1000;
 
     let mut samples: Vec<LambdaReportSample> = Vec::new();
+    let mut report_points: Vec<Value> = Vec::new();
     let mut next_token: Option<String> = None;
     let mut pages = 0usize;
     let mut truncated = false;
@@ -1560,8 +1598,17 @@ fn analyze_single_lambda_logs(
                 Ok(raw) => {
                     if let Some(arr) = raw.get("events").and_then(Value::as_array) {
                         for ev in arr {
+                            let ts_ms = ev.get("timestamp").and_then(Value::as_i64).unwrap_or(0);
                             if let Some(msg) = ev.get("message").and_then(Value::as_str) {
                                 if let Some(s) = parse_lambda_report_line(msg) {
+                                    report_points.push(json!([
+                                        ts_ms,
+                                        (s.duration_ms * 100.0).round() / 100.0,
+                                        s.max_memory_used_mb.round() as i64,
+                                        s.memory_size_mb.round() as i64,
+                                        if s.init_duration_ms.is_some() { 1 } else { 0 },
+                                        if s.has_error_status { 1 } else { 0 },
+                                    ]));
                                     samples.push(s);
                                 }
                             }
@@ -1643,6 +1690,11 @@ fn analyze_single_lambda_logs(
         "idle"
     };
 
+    if report_points.len() > 300 {
+        let drop_n = report_points.len() - 300;
+        report_points.drain(0..drop_n);
+    }
+
     json!({
         "functionName": function_name,
         "logGroup": log_group,
@@ -1661,6 +1713,7 @@ fn analyze_single_lambda_logs(
         "status": status,
         "truncated": truncated,
         "error": log_error,
+        "reportPoints": report_points,
     })
 }
 
@@ -1675,6 +1728,8 @@ pub fn analyze_lambda_overview(
     req: &LambdaOverviewRequest,
 ) -> Result<Value, PluginError> {
     const MAX_FUNCTIONS: usize = 60;
+    let deadline = Instant::now() + Duration::from_secs(16);
+    let mut logs_partial = false;
 
     let prefix = if req.log_group_prefix.trim().is_empty() {
         "/aws/lambda/"
@@ -1759,7 +1814,40 @@ pub fn analyze_lambda_overview(
         }
     }
 
+    // Prioritize erroring and highest-traffic functions before scanning logs under deadline
+    active_targets.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.cmp(&a.2)));
+
     for batch in active_targets.chunks(8) {
+        if Instant::now() >= deadline {
+            logs_partial = true;
+            for &(lg, fn_name, inv, err, thr) in batch {
+                let status = if err > 0 || thr > 0 {
+                    "error"
+                } else if inv > 0 {
+                    "ok"
+                } else {
+                    "idle"
+                };
+                rows.push(json!({
+                    "functionName": fn_name,
+                    "logGroup": lg,
+                    "status": status,
+                    "invocations": inv,
+                    "reportCount": 0,
+                    "coldStarts": 0,
+                    "errors": err,
+                    "throttles": thr,
+                    "avgMs": 0.0,
+                    "p95Ms": 0.0,
+                    "maxMs": 0.0,
+                    "memorySizeMb": 0.0,
+                    "maxMemoryUsedMb": 0.0,
+                    "memoryPct": 0.0,
+                    "logsSkipped": true,
+                }));
+            }
+            continue;
+        }
         let batch_res: Vec<Value> = thread::scope(|s| {
             let handles: Vec<_> = batch
                 .iter()
@@ -1821,6 +1909,7 @@ pub fn analyze_lambda_overview(
         "totalDiscovered": total_discovered,
         "scannedFunctions": rows.len(),
         "functionsTruncated": functions_truncated,
+        "logsPartial": logs_partial,
         "summary": {
             "activeFunctions": active_functions,
             "totalInvocations": total_invocations,
@@ -2067,6 +2156,64 @@ pub fn fetch_jvm_metrics(url: &str) -> Value {
     })
 }
 
+pub fn fetch_public_ip() -> Value {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(3))
+        .build();
+
+    let endpoints: [(&str, bool); 4] = [
+        ("https://api.ipify.org?format=json", true),
+        ("https://api.ipify.org", false),
+        ("https://checkip.amazonaws.com", false),
+        ("https://ifconfig.me/ip", false),
+    ];
+
+    let mut last_err = String::new();
+    for (url, is_json) in endpoints {
+        match agent.get(url).call() {
+            Ok(resp) => {
+                let text = match resp.into_string() {
+                    Ok(s) => s,
+                    Err(e) => {
+                        last_err = format!("{url}: {e}");
+                        continue;
+                    }
+                };
+                let candidate = if is_json {
+                    serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .and_then(|v| v.get("ip").and_then(Value::as_str).map(|s| s.to_string()))
+                        .unwrap_or_default()
+                } else {
+                    text
+                };
+                let trimmed = candidate.trim();
+                if trimmed.parse::<std::net::IpAddr>().is_ok() {
+                    return json!({
+                        "ok": true,
+                        "ip": trimmed,
+                        "source": url,
+                    });
+                }
+                last_err = format!("{url}: invalid IP response");
+            }
+            Err(e) => {
+                last_err = format!("{url}: {e}");
+            }
+        }
+    }
+
+    json!({
+        "ok": false,
+        "error": if last_err.is_empty() {
+            "Failed to fetch public IP".to_string()
+        } else {
+            last_err
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2131,6 +2278,35 @@ os_system_load_average 0.02
         let filtered = compute_api_log_stats(&events, "", true);
         assert_eq!(filtered["overall"]["totalCalls"], 1);
         assert_eq!(filtered["overall"]["avgMs"], 19.0);
+    }
+
+    #[test]
+    fn separates_pod_ip_from_client_ip_and_pairs_per_pod() {
+        let events = vec![
+            (
+                1000,
+                "[192.168.30.136] INFO 2026-12-28 16:10:32.000 vert.x-eventloop-thread-2 106.129.37.75 /api/web/test POST start called from app".to_string(),
+            ),
+            (
+                1010,
+                "[192.168.40.191] INFO 2026-12-28 16:10:32.010 vert.x-eventloop-thread-2 106.129.37.75 /api/web/test POST start called from app".to_string(),
+            ),
+            (
+                1050,
+                "[192.168.40.191] INFO 2026-12-28 16:10:32.050 vert.x-eventloop-thread-2 106.129.37.75 /api/web/test POST end called from app".to_string(),
+            ),
+            (
+                1100,
+                "[192.168.30.136] INFO 2026-12-28 16:10:32.100 vert.x-eventloop-thread-2 106.129.37.75 /api/web/test POST end called from app".to_string(),
+            ),
+        ];
+        let stats = compute_api_log_stats(&events, "", false);
+        assert_eq!(stats["overall"]["totalCalls"], 2);
+        assert_eq!(stats["ipCatalog"], serde_json::json!(["106.129.37.75"]));
+        let pods = stats["podCatalog"].as_array().unwrap();
+        assert_eq!(pods.len(), 2);
+        assert_eq!(stats["overall"]["minMs"], 40);
+        assert_eq!(stats["overall"]["maxMs"], 100);
     }
 
     #[test]

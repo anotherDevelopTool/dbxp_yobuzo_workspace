@@ -702,10 +702,15 @@ fn looks_like_waiting_for_human(text: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
+    let full_lower = trimmed.to_lowercase();
+    // Explicit structured choice/question block ALWAYS means waiting for user input.
+    if full_lower.contains("```choices") || full_lower.contains("```options") {
+        return true;
+    }
     let tail: String = trimmed
         .chars()
         .rev()
-        .take(240)
+        .take(360)
         .collect::<String>()
         .chars()
         .rev()
@@ -715,12 +720,17 @@ fn looks_like_waiting_for_human(text: &str) -> bool {
         || tail.contains('?')
         || tail.contains("请确认")
         || tail.contains("请选择")
+        || tail.contains("请先选择")
+        || tail.contains("请填写")
         || tail.contains("请提供")
         || tail.contains("请告诉")
+        || tail.contains("请问下一步")
+        || tail.contains("必填参数")
         || tail.contains("是否继续")
         || tail.contains("回复")
         || lower.contains("please confirm")
         || lower.contains("please choose")
+        || lower.contains("please select")
         || lower.contains("would you like")
         || lower.contains("let me know")
         || lower.contains("waiting for")

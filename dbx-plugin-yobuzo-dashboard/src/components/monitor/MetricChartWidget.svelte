@@ -157,7 +157,7 @@
         {loading ? "..." : t("refresh")}
       </button>
       <button type="button" class="btn btn-ghost btn-xs" onclick={onToggleWidth}>
-        {(widget.colSpan || 6) >= 12 ? t("fullWidth") : (widget.colSpan || 6) <= 4 ? t("thirdWidth") : t("halfWidth")}
+        {(widget.colSpan || 30) === 60 ? "1/1" : (widget.colSpan || 30) === 30 ? "1/2" : (widget.colSpan || 30) === 20 ? "1/3" : (widget.colSpan || 30) === 15 ? "1/4" : (widget.colSpan || 30) === 12 ? "1/5" : (widget.colSpan || 30) === 10 ? "1/6" : `${Math.round(((widget.colSpan || 30) / 60) * 100)}%`}
       </button>
       <button type="button" class="btn btn-ghost btn-xs mon-del" onclick={onRemove}>✕</button>
     </div>
@@ -249,15 +249,17 @@
         />
       </svg>
 
-      {#if hoverIdx >= 0 && points[hoverIdx]}
-        {@const hp = points[hoverIdx]}
-        <div class="mon-hover-readout">
+      <div class="mon-hover-readout" class:is-empty={hoverIdx < 0 || !points[hoverIdx]}>
+        {#if hoverIdx >= 0 && points[hoverIdx]}
+          {@const hp = points[hoverIdx]}
           <span>{fmtTs(hp.ts, true)} (UTC{tzOffset >= 0 ? `+${tzOffset}` : tzOffset})</span>
           <span>Avg: <strong>{fmtVal(hp.avg)}</strong></span>
           <span>Min: <strong>{fmtVal(hp.min)}</strong></span>
           <span>Max: <strong>{fmtVal(hp.max)}</strong></span>
-        </div>
-      {/if}
+        {:else}
+          <span>&nbsp;</span>
+        {/if}
+      </div>
     </div>
   {/if}
 </div>
@@ -388,14 +390,21 @@
   }
   .mon-hover-readout {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    align-items: center;
     gap: 12px;
     font-size: 11px;
+    min-height: 24px;
     padding: 4px 8px;
     border-radius: 6px;
     background: rgba(59, 130, 246, 0.12);
     color: var(--text);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .mon-hover-readout.is-empty {
+    background: transparent;
   }
   .mon-empty-box {
     padding: 28px 12px;

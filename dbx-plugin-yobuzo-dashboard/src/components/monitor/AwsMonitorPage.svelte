@@ -2,6 +2,7 @@
   import { onDestroy } from "svelte";
   import { t } from "../../lib/i18n.svelte.js";
   import { isProdEnv } from "../../lib/env.js";
+  import { createApiCatalogMatcher, defaultLookupApiMeta } from "../../lib/apiCatalog.js";
   import ResourceCatalog from "./ResourceCatalog.svelte";
   import MetricChartWidget from "./MetricChartWidget.svelte";
   import JvmWidget from "./JvmWidget.svelte";
@@ -22,8 +23,72 @@
   } = $props();
 
   let catalog = $state({ ecs: [], rds: [], ec2: [], logGroups: [], errors: {} });
+  let lookupApiMeta = $state(defaultLookupApiMeta);
   let catalogLoading = $state(false);
   let widgets = $state([]);
+  let resizingWidgetId = $state("");
+  let resizingLabel = $state("");
+  let gridEl = $state(null);
+
+  const SPAN_PRESETS = [60, 30, 20, 15, 12, 10];
+
+  function normalizeSpan(raw) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 30;
+    // Migrate legacy 12-column spans (1..12) seamlessly to 60-column grid
+    if (n <= 12) return n * 5;
+    return Math.min(60, Math.max(10, Math.round(n)));
+  }
+
+  function spanLabel(span) {
+    const s = normalizeSpan(span);
+    if (s === 60) return "1/1";
+    if (s === 30) return "1/2";
+    if (s === 20) return "1/3";
+    if (s === 15) return "1/4";
+    if (s === 12) return "1/5";
+    if (s === 10) return "1/6";
+    return `${Math.round((s / 60) * 100)}%`;
+  }
+
+  function snapToGridSpan(rawSpan) {
+    const clamped = Math.min(60, Math.max(10, rawSpan));
+    for (const preset of SPAN_PRESETS) {
+      if (Math.abs(clamped - preset) <= 2.2) return preset;
+    }
+    return Math.min(60, Math.max(10, Math.round(clamped / 5) * 5));
+  }
+
+  function startWidgetResize(widget, event) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!gridEl) return;
+    const gridWidth = gridEl.getBoundingClientRect().width;
+    if (gridWidth <= 0) return;
+    const startX = event.clientX;
+    const startSpan = normalizeSpan(widget.colSpan);
+    resizingWidgetId = widget.id;
+    resizingLabel = `${spanLabel(startSpan)} (${Math.round((startSpan / 60) * 100)}%)`;
+
+    const onMove = (e) => {
+      const dx = e.clientX - startX;
+      const deltaCols = (dx / gridWidth) * 60;
+      const nextSpan = snapToGridSpan(startSpan + deltaCols);
+      resizingLabel = `${spanLabel(nextSpan)} (${Math.round((nextSpan / 60) * 100)}%)`;
+      widgets = widgets.map((w) => (w.id === widget.id ? { ...w, colSpan: nextSpan } : w));
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      resizingWidgetId = "";
+      resizingLabel = "";
+      saveBoard(true);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
   let timeMode = $state("relative");
   let hours = $state(24);
   let rangeMinutes = $state(1440);
@@ -149,31 +214,46 @@
   let capacityWarn = $derived(totalPayloadBytes > 64 * 1024);
 
   function buildAgentMarkdown() {
+    const cleanCell = (v) => String(v ?? "-").replace(/\|/g, "\\|").replace(/\s+/g, " ").trim() || "-";
+    const fmtRange = (cfg, fallbackMin) => {
+      if (cfg?.timeMode === "absolute" && cfg?.startTime && cfg?.endTime) {
+        return `${cfg.startTime} ~ ${cfg.endTime}`;
+      }
+      return `最近 ${cfg?.minutes || fallbackMin}m`;
+    };
+
     const lines = [];
     lines.push(`# AWS 监控快照（供 Agent 分析）`);
     lines.push("");
     lines.push(`- **Profile**: \`${session.profile}\`（只读查询模式）`);
     lines.push(`- **Region**: \`${session.region}\`${session.accountId ? ` · **Account**: \`${session.accountId}\`` : ""}`);
-    lines.push(`- **时间窗口**: 最近 ${hours}h · **导出时间**: ${new Date().toISOString()}`);
+    lines.push(`- **时间窗口**: 最近 ${hours}h (UTC${tzOffset >= 0 ? `+${tzOffset}` : tzOffset}) · **导出时间**: ${new Date().toISOString()}`);
+    lines.push(`- **Widget 数量**: ${widgets.length}`);
     lines.push("");
 
     const metricWidgets = widgets.filter((w) => w.kind === "cloudwatch_metric");
     if (metricWidgets.length > 0) {
       lines.push("## 1. CloudWatch 指标汇总");
-      lines.push("| 组件 | Namespace / Metric | 平均值 | 最新值 | 最小值 | 最大值 | 采样点 |");
-      lines.push("| :--- | :--- | :---: | :---: | :---: | :---: | :---: |");
+      lines.push("| 组件 | Namespace / Metric | 平均值 | 最新值 | 最小值 | 最大值 | 采样点 | 峰值时间 |");
+      lines.push("| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |");
       for (const w of metricWidgets) {
         const d = metricDataMap[w.id];
-        const unit = w.config?.unit || "";
+        const unit = w.config?.unit ?? d?.unit ?? "";
+        const label = w.subtitle ? `${w.title} (${w.subtitle})` : w.title;
         if (!d) {
-          lines.push(`| ${w.title} | \`${w.config?.namespace} / ${w.config?.metricName}\` | - | - | - | - | 未拉取 |`);
+          lines.push(`| ${cleanCell(label)} | \`${w.config?.namespace} / ${w.config?.metricName}\` | - | - | - | - | 未拉取 | - |`);
         } else if (d.ok === false) {
-          lines.push(`| ${w.title} | \`${w.config?.namespace} / ${w.config?.metricName}\` | 错误 | ${d.error || "失败"} | - | - | 0 |`);
+          lines.push(`| ${cleanCell(label)} | \`${w.config?.namespace} / ${w.config?.metricName}\` | 错误 | ${cleanCell(d.error || "失败")} | - | - | 0 | - |`);
         } else if (d.summary) {
           const s = d.summary;
-          lines.push(`| ${w.title} | \`${w.config?.namespace} / ${w.config?.metricName}\` | ${s.avg}${unit} | ${s.latest}${unit} | ${s.min}${unit} | ${s.max}${unit} | ${d.count} |`);
+          let peakTs = "-";
+          if (Array.isArray(d.points) && d.points.length > 0) {
+            const peakPt = d.points.reduce((best, p) => (p.max > best.max ? p : best), d.points[0]);
+            peakTs = peakPt.ts || "-";
+          }
+          lines.push(`| ${cleanCell(label)} | \`${w.config?.namespace} / ${w.config?.metricName}\` | ${s.avg}${unit} | ${s.latest}${unit} | ${s.min}${unit} | ${s.max}${unit} | ${d.count} | ${peakTs} |`);
         } else {
-          lines.push(`| ${w.title} | \`${w.config?.namespace} / ${w.config?.metricName}\` | 无数据 | - | - | - | 0 |`);
+          lines.push(`| ${cleanCell(label)} | \`${w.config?.namespace} / ${w.config?.metricName}\` | 无数据 | - | - | - | 0 | - |`);
         }
       }
       lines.push("");
@@ -189,12 +269,14 @@
           lines.push(`- 状态: 不可达 (${d?.error || "未抓取"})`);
         } else {
           const m = d.memoryMib;
+          const heapPct = m.heapMax > 0 ? ((m.heapUsed / m.heapMax) * 100).toFixed(1) : "0.0";
+          const osFreePct = m.osTotal > 0 ? ((m.osFree / m.osTotal) * 100).toFixed(1) : "0.0";
           lines.push(`- **JVM**: OpenJDK ${d.info?.version || "-"} · Uptime ${d.uptimeHours}h · 抓取耗时 ${d.scrapeDurationMs}ms`);
-          lines.push(`- **Heap**: Used ${m.heapUsed} / Max ${m.heapMax} MiB (Committed ${m.heapCommitted} MiB) · Old Gen ${m.oldUsed} MiB (GC后 ${m.oldAfterGc} MiB)`);
-          lines.push(`- **Non-Heap & Buffers**: Non-Heap ${m.nonheapUsed} MiB (Metaspace ${m.metaspaceUsed} MiB) · Direct ${m.directUsed} MiB · Mapped ${m.mappedUsed} MiB · Process RSS ${m.rss} MiB`);
-          lines.push(`- **OS 内存**: Free ${m.osFree} / Total ${m.osTotal} MiB · Swap ${m.swapTotal} MiB`);
+          lines.push(`- **Heap**: Used ${m.heapUsed} / Max ${m.heapMax} MiB (${heapPct}%, Committed ${m.heapCommitted} MiB) · Old Gen ${m.oldUsed} / ${m.oldMax} MiB (GC后 ${m.oldAfterGc} MiB)`);
+          lines.push(`- **Non-Heap & Buffers**: Non-Heap ${m.nonheapUsed} MiB (Metaspace ${m.metaspaceUsed} / ${m.metaspaceCommitted} MiB) · Direct ${m.directUsed} MiB · Mapped ${m.mappedUsed} MiB · Process RSS ${m.rss} MiB`);
+          lines.push(`- **OS 内存**: Free ${m.osFree} / Total ${m.osTotal} MiB (${osFreePct}%) · Swap ${m.swapTotal} MiB`);
           lines.push(`- **G1GC**: Young ${d.gc.youngCount} 次 (均值 ${d.gc.youngAvgMs}ms, 累计 ${d.gc.youngSumS}s) · Full GC ${d.gc.oldCount} 次`);
-          lines.push(`- **线程 & FD**: 当前 ${d.threads.current} (峰值 ${d.threads.peak}, 死锁 ${d.threads.deadlocked}, BLOCKED ${d.threads.states?.BLOCKED ?? 0}) · FD ${d.fds.open}/${d.fds.max} · LoadAvg ${d.cpu.loadAvg}`);
+          lines.push(`- **线程 & FD**: 当前 ${d.threads.current} (峰值 ${d.threads.peak}, 死锁 ${d.threads.deadlocked}, RUNNABLE ${d.threads.states?.RUNNABLE ?? 0}, BLOCKED ${d.threads.states?.BLOCKED ?? 0}) · FD ${d.fds.open}/${d.fds.max} · LoadAvg ${d.cpu.loadAvg}`);
         }
         lines.push("");
       }
@@ -205,7 +287,7 @@
       lines.push("## 3. CloudWatch Logs 检索结果");
       for (const w of logsWidgets) {
         const d = logsDataMap[w.id];
-        lines.push(`### ${w.config?.logGroup || w.title} (${w.config?.mode || "filter"} · 最近 ${w.config?.minutes || 60}m)`);
+        lines.push(`### ${w.config?.logGroup || w.title} (${w.config?.mode || "filter"} · ${fmtRange(w.config, 60)})`);
         if (w.config?.pattern) lines.push(`- 检索条件: \`${w.config.pattern}\``);
         if (!d) {
           lines.push("- 状态: 尚未执行检索");
@@ -213,7 +295,7 @@
           lines.push(`- 错误: ${d.error}`);
         } else {
           const evs = (d.events || []).slice(0, 20);
-          lines.push(`- 命中 ${d.count} 条（此处附带最新 ${evs.length} 条）:`);
+          lines.push(`- 状态: ${d.status || "-"} · 命中 ${d.count} 条（此处附带最新 ${evs.length} 条）:`);
           if (evs.length > 0) {
             lines.push("```text");
             for (const ev of evs) {
@@ -232,19 +314,27 @@
       lines.push("## 4. API 调用与响应耗时统计");
       for (const w of apiWidgets) {
         const d = apiLatencyDataMap[w.id];
-        lines.push(`### ${w.config?.logGroup || w.title} (最近 ${w.config?.minutes || 10}m)`);
+        const filterNotes = [];
+        if (w.config?.pathFilter) filterNotes.push(`路径过滤 \`${w.config.pathFilter}\``);
+        if (w.config?.excludeHealthCheck) filterNotes.push("已排除健康检查");
+        if (w.config?.onlyMyIp) filterNotes.push("仅看本机公网 IP");
+        lines.push(`### ${w.config?.logGroup || w.title} (${fmtRange(w.config, 10)})`);
+        if (filterNotes.length > 0) lines.push(`- 过滤条件: ${filterNotes.join(" · ")}`);
         if (!d) {
           lines.push("- 状态: 尚未执行统计");
         } else if (d.error) {
           lines.push(`- 错误: ${d.error}`);
         } else {
           const ov = d.overall || {};
-          lines.push(`- **总计**: ${ov.totalCalls ?? 0} 次 · 平均 ${ov.avgMs ?? 0} ms · P95 ${ov.p95Ms ?? 0} ms · 最大 ${ov.maxMs ?? 0} ms`);
+          const uniqueIps = ov.uniqueIps ?? d.ipCatalog?.length ?? 0;
+          lines.push(`- **总计**: ${ov.totalCalls ?? 0} 次 · 平均 ${ov.avgMs ?? 0} ms · P95 ${ov.p95Ms ?? 0} ms · 最小/最大 ${ov.minMs ?? 0}/${ov.maxMs ?? 0} ms · 唯一来源 IP ${uniqueIps}`);
           if ((d.byApi || []).length > 0) {
-            lines.push("| API | 次数 | 均值 | P95 | 最小/最大 | 来源 IP |");
-            lines.push("| :--- | :---: | :---: | :---: | :---: | :--- |");
+            lines.push("| API | 概要 | 次数 | 均值 | P95 | 最小/最大 | 来源 IP |");
+            lines.push("| :--- | :--- | :---: | :---: | :---: | :---: | :--- |");
             for (const r of d.byApi) {
-              lines.push(`| \`${r.method} ${r.path}\` | ${r.count} | ${r.avgMs} ms | ${r.p95Ms} ms | ${r.minMs}/${r.maxMs} ms | ${(r.ips || []).join(", ")} |`);
+              const meta = lookupApiMeta?.(r.method, r.path);
+              const summary = meta?.summary ? cleanCell(meta.summary) : "-";
+              lines.push(`| \`${r.method} ${r.path}\` | ${summary} | ${r.count} | ${r.avgMs} ms | ${r.p95Ms} ms | ${r.minMs}/${r.maxMs} ms | ${(r.ips || []).join(", ")} |`);
             }
           }
         }
@@ -257,14 +347,15 @@
       lines.push("## 5. Lambda 全景监控汇总");
       for (const w of lambdaWidgets) {
         const d = lambdaDataMap[w.id];
-        lines.push(`### ${w.config?.logGroupPrefix || "/aws/lambda/"}* (最近 ${w.config?.minutes || 60}m)`);
+        lines.push(`### ${w.config?.logGroupPrefix || "/aws/lambda/"}* (${fmtRange(w.config, 60)})`);
+        if (w.config?.nameFilter) lines.push(`- 名称过滤: \`${w.config.nameFilter}\``);
         if (!d) {
           lines.push("- 状态: 尚未执行扫描");
         } else if (d.error) {
           lines.push(`- 错误: ${d.error}`);
         } else {
           const s = d.summary || {};
-          lines.push(`- **汇总**: 扫描 ${d.scannedFunctions} 个函数（活跃 ${s.activeFunctions ?? 0}）· 总调用 ${s.totalInvocations ?? 0}（冷启动 ${s.totalColdStarts ?? 0}）· 异常 ${s.totalErrors ?? 0} · 限流 ${s.totalThrottles ?? 0}`);
+          lines.push(`- **汇总**: 发现 ${d.totalDiscovered ?? d.scannedFunctions} 个 / 扫描 ${d.scannedFunctions} 个函数（活跃 ${s.activeFunctions ?? 0}）${d.functionsTruncated ? " **[已截断]**" : ""} · 总调用 ${s.totalInvocations ?? 0}（冷启动 ${s.totalColdStarts ?? 0}）· 异常 ${s.totalErrors ?? 0} · 限流 ${s.totalThrottles ?? 0} · 峰值内存占比 ${(s.peakMemoryPct ?? 0).toFixed(1)}%`);
           const activeRows = (d.functions || []).filter((f) => f.invocations > 0 || f.errors > 0);
           if (activeRows.length > 0) {
             lines.push("| 函数名 | 状态 | 调用 (冷启动) | 异常/限流 | 均值/P95/最大耗时 | 内存峰值/配额 |");
@@ -289,7 +380,93 @@
         } else if (d.error) {
           lines.push(`- 错误: ${d.error}`);
         } else {
-          lines.push(`- **Buffer Pool 命中率**: ${d.hitRatio}% · 物理读盘 ${d.physReads} · 全表扫描读行 ${d.fullScanRows} · 未使用索引 ${(d.unusedIndexes || []).length} 个`);
+          if (d.queriedAt) lines.push(`- **采集时间**: ${d.queriedAt}`);
+          lines.push(`- **Buffer Pool**: 命中率 **${d.hitRatio}%** · 请求 ${d.readRequests ?? 0} · 物理读盘 ${d.physReads ?? 0} · 脏页 ${d.dirtyPages ?? 0} · WaitFree ${d.bufferWaitFree ?? 0}`);
+          lines.push(`- **扫描 & 临时表**: 全表扫描读行 ${d.fullScanRows ?? 0} · 索引键读 ${d.indexKeyReads ?? 0} · 磁盘临时表 ${d.tmpDiskTables ?? 0}`);
+          lines.push(`- **连接 & 行锁**: Threads Connected ${d.threadsConnected ?? 0} / Running ${d.threadsRunning ?? 0} · 行锁等待 ${d.rowLockWaits ?? 0} 次 (均耗时 ${d.rowLockAvgMs ?? 0} ms)`);
+          if (d.sysNote) lines.push(`- **提示**: ${d.sysNote}`);
+
+          const fullScans = d.fullScans || [];
+          if (fullScans.length > 0) {
+            lines.push(`#### 全表扫描 SQL (${fullScans.length})`);
+            lines.push("| DB | Exec | Examined/Sent | SQL |");
+            lines.push("| :--- | :---: | :---: | :--- |");
+            for (const row of fullScans) {
+              lines.push(`| ${cleanCell(row.db)} | ${row.exec_count ?? 0} | ${row.rows_examined_avg ?? 0}/${row.rows_sent_avg ?? 0} | \`${cleanCell(row.query_sample)}\` |`);
+            }
+          }
+
+          const topSqls = d.topSqls || [];
+          if (topSqls.length > 0) {
+            lines.push(`#### Top SQL (${topSqls.length})`);
+            lines.push("| DB | Exec | Total | Avg | Exam/Sent | TmpDisk | SQL |");
+            lines.push("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |");
+            for (const row of topSqls) {
+              lines.push(`| ${cleanCell(row.db)} | ${row.exec_count ?? 0} | ${cleanCell(row.total_latency)} | ${cleanCell(row.avg_latency)} | ${row.rows_examined_avg ?? 0}/${row.rows_sent_avg ?? 0} | ${row.tmp_disk_tables ?? 0} | \`${cleanCell(row.query_sample)}\` |`);
+            }
+          }
+
+          const lockWaits = d.lockWaits || [];
+          if (lockWaits.length > 0) {
+            lines.push(`#### 锁等待 (${lockWaits.length})`);
+            lines.push("| Wait PID | Block PID | Age | Waiting SQL | Blocking SQL |");
+            lines.push("| :---: | :---: | :---: | :--- | :--- |");
+            for (const lw of lockWaits) {
+              lines.push(`| ${lw.waiting_pid} | ${lw.blocking_pid} | ${cleanCell(lw.wait_age)} | \`${cleanCell(lw.waiting_query)}\` | \`${cleanCell(lw.blocking_query)}\` |`);
+            }
+          }
+
+          const activeTrx = d.activeTrx || [];
+          if (activeTrx.length > 0) {
+            lines.push(`#### 活跃事务 (${activeTrx.length})`);
+            lines.push("| PID | State | Duration | RowsLock/Mod | Query |");
+            lines.push("| :---: | :---: | :---: | :---: | :--- |");
+            for (const trx of activeTrx) {
+              lines.push(`| ${trx.pid} | ${cleanCell(trx.trx_state)} | ${trx.duration_sec ?? 0}s | ${trx.trx_rows_locked ?? 0}/${trx.trx_rows_modified ?? 0} | \`${cleanCell(trx.trx_query)}\` |`);
+            }
+          }
+
+          const largeTables = d.largeTables || [];
+          if (largeTables.length > 0) {
+            lines.push(`#### 大表与碎片空间 (${largeTables.length})`);
+            lines.push("| DB | Table | Engine | Rows | Data (MB) | Index (MB) | Free (MB) |");
+            lines.push("| :--- | :--- | :---: | :---: | :---: | :---: | :---: |");
+            for (const tbl of largeTables) {
+              lines.push(`| ${cleanCell(tbl.db)} | ${cleanCell(tbl.tbl)} | ${cleanCell(tbl.engine)} | ${tbl.approx_rows ?? 0} | ${tbl.data_mb ?? 0} | ${tbl.idx_mb ?? 0} | ${tbl.free_mb ?? 0} |`);
+            }
+          }
+
+          const unusedIndexes = d.unusedIndexes || [];
+          if (unusedIndexes.length > 0) {
+            lines.push(`#### 未使用索引 (${unusedIndexes.length})`);
+            lines.push("| Schema | Table | Index |");
+            lines.push("| :--- | :--- | :--- |");
+            for (const ix of unusedIndexes) {
+              lines.push(`| ${cleanCell(ix.object_schema)} | ${cleanCell(ix.object_name)} | \`${cleanCell(ix.index_name)}\` |`);
+            }
+          }
+
+          const redundantIndexes = d.redundantIndexes || [];
+          if (redundantIndexes.length > 0) {
+            lines.push(`#### 冗余索引 (${redundantIndexes.length})`);
+            lines.push("| Schema | Table | Redundant Index (Cols) | Dominant Index (Cols) |");
+            lines.push("| :--- | :--- | :--- | :--- |");
+            for (const r of redundantIndexes) {
+              lines.push(`| ${cleanCell(r.table_schema)} | ${cleanCell(r.table_name)} | \`${cleanCell(r.redundant_index_name)}\` (${cleanCell(r.redundant_index_columns)}) | \`${cleanCell(r.dominant_index_name)}\` (${cleanCell(r.dominant_index_columns)}) |`);
+            }
+          }
+
+          const processList = d.processList || [];
+          if (processList.length > 0) {
+            const activeProcs = processList.filter((p) => p.command !== "Sleep");
+            const sampleProcs = (activeProcs.length > 0 ? activeProcs : processList).slice(0, 30);
+            lines.push(`#### 连接进程 (总 ${processList.length} / 非 Sleep ${activeProcs.length}，附带前 ${sampleProcs.length} 条)`);
+            lines.push("| ID | User | Host | DB | Cmd | Time | State | Info |");
+            lines.push("| :---: | :--- | :--- | :--- | :---: | :---: | :--- | :--- |");
+            for (const p of sampleProcs) {
+              lines.push(`| ${p.id} | ${cleanCell(p.user)} | ${cleanCell(p.host)} | ${cleanCell(p.db)} | ${cleanCell(p.command)} | ${p.time_sec ?? 0}s | ${cleanCell(p.state)} | \`${cleanCell(p.info_sample)}\` |`);
+            }
+          }
         }
         lines.push("");
       }
@@ -344,13 +521,29 @@
   async function loadBoard() {
     if (!session?.profile) return;
     try {
+      const catRes = await invoke("dashboard/monitor/api-catalog");
+      if (catRes?.source === "external" && Array.isArray(catRes.routes) && catRes.routes.length > 0) {
+        lookupApiMeta = createApiCatalogMatcher(catRes.routes);
+      } else {
+        lookupApiMeta = defaultLookupApiMeta;
+        if (catRes?.error) {
+          onNotify?.("warn", catRes.error);
+        }
+      }
+    } catch {
+      lookupApiMeta = defaultLookupApiMeta;
+    }
+    try {
       const res = await invoke("dashboard/monitor/board/get", {
         profile: session.profile,
       });
       const board = res?.board || {};
       hours = board.hours || 24;
       rangeMinutes = hours * 60;
-      widgets = Array.isArray(board.widgets) ? board.widgets : [];
+      widgets = (Array.isArray(board.widgets) ? board.widgets : []).map((w) => ({
+        ...w,
+        colSpan: normalizeSpan(w.colSpan),
+      }));
       if (widgets.length > 0) {
         await refreshAllWidgets();
       }
@@ -536,7 +729,7 @@
           kind: "cloudwatch_metric",
           title: `ECS · ${svc.serviceName} · CPUUtilization`,
           subtitle: `${svc.cluster}/${svc.serviceName}`,
-          colSpan: 6,
+          colSpan: 30,
           config: {
             namespace: "AWS/ECS",
             metricName: "CPUUtilization",
@@ -551,7 +744,7 @@
           kind: "cloudwatch_metric",
           title: `ECS · ${svc.serviceName} · MemoryUtilization`,
           subtitle: `${svc.cluster}/${svc.serviceName}`,
-          colSpan: 6,
+          colSpan: 30,
           config: {
             namespace: "AWS/ECS",
             metricName: "MemoryUtilization",
@@ -571,7 +764,7 @@
           kind: "cloudwatch_metric",
           title: `RDS · ${db.identifier} · DatabaseConnections`,
           subtitle: `${db.instanceClass} · ${db.engine} ${db.engineVersion}`,
-          colSpan: 6,
+          colSpan: 30,
           config: {
             namespace: "AWS/RDS",
             metricName: "DatabaseConnections",
@@ -586,7 +779,7 @@
           kind: "cloudwatch_metric",
           title: `RDS · ${db.identifier} · FreeableMemory`,
           subtitle: `${db.instanceClass} · ${db.engine} ${db.engineVersion}`,
-          colSpan: 6,
+          colSpan: 30,
           config: {
             namespace: "AWS/RDS",
             metricName: "FreeableMemory",
@@ -604,7 +797,7 @@
         kind: "cloudwatch_metric",
         title: `EC2 · ${inst.name} · CPUUtilization`,
         subtitle: `${inst.instanceId} (${inst.instanceType})`,
-        colSpan: 6,
+        colSpan: 30,
         config: {
           namespace: "AWS/EC2",
           metricName: "CPUUtilization",
@@ -620,7 +813,7 @@
         kind: "jvm_prometheus",
         title: t("jvmTitle"),
         subtitle: "",
-        colSpan: 12,
+        colSpan: 60,
         config: { url: "" },
       });
     } else if (payload.template === "cloudwatch_logs") {
@@ -630,7 +823,7 @@
         kind: "cloudwatch_logs",
         title: lg ? `Logs · ${lg}` : t("logsTitle"),
         subtitle: "Filter · 60m",
-        colSpan: 12,
+        colSpan: 60,
         config: {
           logGroup: lg,
           mode: "filter",
@@ -647,7 +840,7 @@
         kind: "api_latency",
         title: lg ? `${t("apiLatencyTitle")} · ${lg}` : t("apiLatencyTitle"),
         subtitle: lg ? "10m" : "",
-        colSpan: 12,
+        colSpan: 60,
         config: {
           logGroup: lg,
           minutes: 10,
@@ -662,7 +855,7 @@
         kind: "lambda_overview",
         title: t("lambdaTitle"),
         subtitle: "/aws/lambda/* · 60m",
-        colSpan: 12,
+        colSpan: 60,
         config: {
           minutes: 60,
           nameFilter: "",
@@ -676,7 +869,7 @@
         kind: "rds_internal",
         title: t("rdsIntTitle"),
         subtitle: "",
-        colSpan: 12,
+        colSpan: 60,
         config: {
           connectionId: "",
           connectionName: "",
@@ -748,15 +941,17 @@
   function toggleWidth(id) {
     widgets = widgets.map((w) => {
       if (w.id !== id) return w;
-      const cur = w.colSpan || 6;
-      const next = cur >= 12 ? 6 : cur <= 4 ? 12 : 4;
+      const cur = normalizeSpan(w.colSpan);
+      const idx = SPAN_PRESETS.indexOf(cur);
+      const next = idx >= 0 ? SPAN_PRESETS[(idx + 1) % SPAN_PRESETS.length] : 30;
       return { ...w, colSpan: next };
     });
     saveBoard(true);
   }
 
   function applyGridColumns(span) {
-    widgets = widgets.map((w) => ({ ...w, colSpan: span }));
+    const normalized = normalizeSpan(span);
+    widgets = widgets.map((w) => ({ ...w, colSpan: normalized }));
     saveBoard(true);
   }
 
@@ -780,13 +975,6 @@
 </script>
 
 <div class="mon-page" class:is-prod-page={isProdSession}>
-  {#if isProdSession}
-    <div class="mon-prod-banner" role="alert">
-      <span class="badge-prod">{t("prodEnvBadge")}</span>
-      <span>{t("prodMonitorBanner")}</span>
-    </div>
-  {/if}
-
   <!-- Auth Context & Global Toolbar -->
   <div class="mon-topbar">
     <div class="mon-auth-bar">
@@ -795,6 +983,9 @@
       </button>
       <div class="mon-auth-badge" class:is-prod={isProdSession} class:is-expired={!isProfileStillValid || Boolean(authExpiredMsg)}>
         <span class="mon-dot"></span>
+        {#if isProdSession}
+          <span class="badge-prod" title={t("prodMonitorBanner")} aria-label={t("prodMonitorBanner")}>{t("prodEnvBadge")}</span>
+        {/if}
         <strong>{session.profile}</strong>
         <span>·</span>
         <span>{session.region}</span>
@@ -837,21 +1028,105 @@
         <span>{t("minMax")}</span>
       </label>
 
-      <button type="button" class="btn btn-ghost btn-sm" onclick={() => applyGridColumns(4)} title={t("gridCols3")} disabled={widgets.length === 0}>
-        {t("gridCols3")}
-      </button>
-      <button type="button" class="btn btn-ghost btn-sm" onclick={() => applyGridColumns(6)} title={t("gridCols2")} disabled={widgets.length === 0}>
-        {t("gridCols2")}
-      </button>
-      <button type="button" class="btn btn-ghost btn-sm" onclick={refreshAllWidgets}>
-        {t("refreshAll")}
-      </button>
-      <button type="button" class="btn btn-ghost btn-sm" onclick={handleCopyAgentMarkdown} disabled={widgets.length === 0}>
-        {t("copyAgentMd")}
-      </button>
-      <button type="button" class="btn btn-primary btn-sm" onclick={() => saveBoard(false)} disabled={saving}>
-        {saving ? t("saving") : t("saveBoard")}
-      </button>
+      <div class="mon-toolbar-icons">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm mon-icon-btn"
+          onclick={() => applyGridColumns(12)}
+          title="5 Cols (1/5)"
+          aria-label="5 Cols"
+          disabled={widgets.length === 0}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="2.6" height="16" rx="0.7" />
+            <rect x="6.35" y="4" width="2.6" height="16" rx="0.7" />
+            <rect x="10.7" y="4" width="2.6" height="16" rx="0.7" />
+            <rect x="15.05" y="4" width="2.6" height="16" rx="0.7" />
+            <rect x="19.4" y="4" width="2.6" height="16" rx="0.7" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm mon-icon-btn"
+          onclick={() => applyGridColumns(15)}
+          title="4 Cols (1/4)"
+          aria-label="4 Cols"
+          disabled={widgets.length === 0}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.5" y="4" width="3.5" height="16" rx="0.8" />
+            <rect x="7.7" y="4" width="3.5" height="16" rx="0.8" />
+            <rect x="12.9" y="4" width="3.5" height="16" rx="0.8" />
+            <rect x="18" y="4" width="3.5" height="16" rx="0.8" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm mon-icon-btn"
+          onclick={() => applyGridColumns(20)}
+          title={t("gridCols3")}
+          aria-label={t("gridCols3")}
+          disabled={widgets.length === 0}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="4.5" height="16" rx="1" />
+            <rect x="9.75" y="4" width="4.5" height="16" rx="1" />
+            <rect x="16.5" y="4" width="4.5" height="16" rx="1" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm mon-icon-btn"
+          onclick={() => applyGridColumns(30)}
+          title={t("gridCols2")}
+          aria-label={t("gridCols2")}
+          disabled={widgets.length === 0}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="8" height="16" rx="1" />
+            <rect x="13" y="4" width="8" height="16" rx="1" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm mon-icon-btn"
+          onclick={refreshAllWidgets}
+          title={t("refreshAll")}
+          aria-label={t("refreshAll")}
+        >
+          <svg class:mon-spin={loadingCount > 0} viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <path d="M21 3v6h-6" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm mon-icon-btn"
+          onclick={handleCopyAgentMarkdown}
+          title={t("copyAgentMd")}
+          aria-label={t("copyAgentMd")}
+          disabled={widgets.length === 0}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm mon-icon-btn"
+          onclick={() => saveBoard(false)}
+          title={saving ? t("saving") : t("saveBoard")}
+          aria-label={saving ? t("saving") : t("saveBoard")}
+          disabled={saving}
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+            <polyline points="17 21 17 13 7 13 7 21" />
+            <polyline points="7 3 7 8 15 8" />
+          </svg>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -948,13 +1223,16 @@
           <p class="mon-empty-sub">{t("canvasEmptySub", { profile: session.profile, region: session.region })}</p>
         </div>
       {:else}
-        <div class="mon-grid">
+        <div class="mon-grid" bind:this={gridEl}>
           {#each widgets as w (w.id)}
+            {@const cellSpan = normalizeSpan(w.colSpan)}
             <div
               class="mon-cell"
-              class:is-third={(w.colSpan || 6) <= 4}
-              style="--col-span: {Math.min(w.colSpan || 6, 12)};"
-              draggable="true"
+              class:is-third={cellSpan <= 20}
+              class:is-compact={cellSpan <= 15}
+              class:is-resizing={resizingWidgetId === w.id}
+              style="--col-span: {cellSpan};"
+              draggable={resizingWidgetId !== w.id}
               ondragstart={(e) => handleWidgetDragStart(w.id, e)}
               ondragover={(e) => e.preventDefault()}
               ondrop={(e) => handleWidgetDrop(w.id, e)}
@@ -1002,6 +1280,16 @@
                   loading={Boolean(loadingMap[w.id])}
                   logGroups={catalog.logGroups || []}
                   {tzOffset}
+                  {lookupApiMeta}
+                  onFetchPublicIp={() => invoke("dashboard/monitor/public-ip")}
+                  onQueryLogs={(params) =>
+                    invoke("dashboard/monitor/logs", {
+                      profile: session.profile,
+                      region: session.region,
+                      ...params,
+                    })
+                  }
+                  onCopyText={onCopyText}
                   onRunQuery={runApiLatencyWidget}
                   onUpdateConfig={updateWidget}
                   onToggleWidth={() => toggleWidth(w.id)}
@@ -1012,6 +1300,7 @@
                   widget={w}
                   data={lambdaDataMap[w.id]}
                   loading={Boolean(loadingMap[w.id])}
+                  {tzOffset}
                   onRunQuery={runLambdaOverviewWidget}
                   onUpdateConfig={updateWidget}
                   onToggleWidth={() => toggleWidth(w.id)}
@@ -1036,6 +1325,17 @@
                   onRemove={() => removeWidget(w.id)}
                 />
               {/if}
+              {#if resizingWidgetId === w.id}
+                <div class="mon-resize-badge">{resizingLabel}</div>
+              {/if}
+              <button
+                type="button"
+                class="mon-resize-handle"
+                title={`拖动调整宽度 (${spanLabel(cellSpan)})`}
+                aria-label="Resize widget width"
+                onpointerdown={(e) => startWidgetResize(w, e)}
+                ondragstart={(e) => e.preventDefault()}
+              ></button>
             </div>
           {/each}
         </div>
@@ -1139,6 +1439,28 @@
     color: var(--text);
     cursor: pointer;
     user-select: none;
+  }
+  .mon-toolbar-icons {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .mon-icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .mon-spin {
+    animation: monSpin 0.9s linear infinite;
+  }
+  @keyframes monSpin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .mon-status-strip {
     display: flex;
@@ -1323,16 +1645,72 @@
   }
   .mon-grid {
     display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(60, minmax(0, 1fr));
+    gap: 10px;
   }
   .mon-cell {
+    position: relative;
     min-width: 0;
-    grid-column: span var(--col-span, 6);
+    grid-column: span var(--col-span, 30);
+  }
+  .mon-cell.is-resizing {
+    z-index: 20;
+    outline: 2px solid var(--accent);
+    border-radius: 10px;
+  }
+  .mon-cell.is-compact :global(.mon-widget) {
+    padding: 8px;
+    gap: 6px;
+  }
+  .mon-cell.is-compact :global(.mon-widget-title) {
+    font-size: 11.5px;
+  }
+  .mon-cell.is-compact :global(.mon-widget-sub) {
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mon-resize-handle {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 14px;
+    height: 14px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    cursor: ew-resize;
+    opacity: 0.35;
+    border-right: 2px solid var(--muted);
+    border-bottom: 2px solid var(--muted);
+    border-bottom-right-radius: 6px;
+    transition: opacity 0.15s ease, border-color 0.15s ease;
+    z-index: 10;
+  }
+  .mon-cell:hover .mon-resize-handle,
+  .mon-cell.is-resizing .mon-resize-handle {
+    opacity: 1;
+    border-color: var(--accent);
+  }
+  .mon-resize-badge {
+    position: absolute;
+    right: 18px;
+    bottom: 6px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    z-index: 25;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   }
   @media (max-width: 1279px) {
     .mon-cell.is-third {
-      grid-column: span 6;
+      grid-column: span 30;
     }
   }
   @media (max-width: 900px) {
@@ -1340,8 +1718,12 @@
       grid-template-columns: 1fr;
     }
     .mon-cell,
-    .mon-cell.is-third {
+    .mon-cell.is-third,
+    .mon-cell.is-compact {
       grid-column: span 1 !important;
+    }
+    .mon-resize-handle {
+      display: none;
     }
   }
 </style>

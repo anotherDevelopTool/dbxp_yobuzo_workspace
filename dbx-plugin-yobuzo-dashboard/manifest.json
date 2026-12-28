@@ -38,7 +38,7 @@
           "key": "display_name",
           "label": "Connection Name",
           "type": "text",
-          "default": "Yobuzo 环境",
+          "default": "Yobuzo workspace",
           "binding": "name",
           "required": true
         },
@@ -168,7 +168,7 @@
     {
       "type": "mcp",
       "id": "io.dbx.yobuzo-dashboard.mcp",
-      "description": "Expose Firebase Messaging environments, notification templates, and FCM v1 send tools to AI assistants.",
+      "description": "Expose Firebase Messaging tools, read-only AWS API tools, and read-only Salesforce CLI tools to AI assistants.",
       "ai_tools": true,
       "external_tools": true,
       "toolsets": [
@@ -176,6 +176,16 @@
           "id": "firebase",
           "title": "Firebase Messaging (FCM)",
           "description": "Inspect Firebase environments, notification templates, and send FCM v1 messages."
+        },
+        {
+          "id": "aws",
+          "title": "AWS API (Read-Only)",
+          "description": "Inspect allowed AWS SSO profiles and execute validated read-only AWS CLI commands with security policy enforcement."
+        },
+        {
+          "id": "salesforce",
+          "title": "Salesforce CLI (Read-Only)",
+          "description": "Inspect allowed Salesforce orgs and execute validated read-only sf CLI commands (SOQL, describe, limits, logs)."
         }
       ],
       "tools": {
@@ -190,6 +200,22 @@
         "send_fcm_message": {
           "access": "write",
           "toolset": "firebase"
+        },
+        "list_aws_profiles": {
+          "access": "read",
+          "toolset": "aws"
+        },
+        "call_aws": {
+          "access": "read",
+          "toolset": "aws"
+        },
+        "list_sf_orgs": {
+          "access": "read",
+          "toolset": "salesforce"
+        },
+        "call_sf": {
+          "access": "read",
+          "toolset": "salesforce"
         }
       }
     }

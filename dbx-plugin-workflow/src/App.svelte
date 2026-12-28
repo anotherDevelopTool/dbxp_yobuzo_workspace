@@ -98,6 +98,35 @@
   let headerEl = $state(null);
   let importInputEl = $state(null);
   let dragState = null;
+  let chatWidthPct = $state(50);
+  let chatResizeState = null;
+
+  function startChatResize(e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget?.setPointerCapture?.(e.pointerId);
+    chatResizeState = {
+      pointerId: e.pointerId,
+    };
+  }
+
+  function moveChatResize(e) {
+    if (!chatResizeState || e.pointerId !== chatResizeState.pointerId) return;
+    const totalW = typeof window !== "undefined" ? window.innerWidth : 1200;
+    const pct = ((totalW - e.clientX) / totalW) * 100;
+    chatWidthPct = Math.round(Math.min(Math.max(25, pct), 85) * 10) / 10;
+  }
+
+  function endChatResize(e) {
+    if (!chatResizeState || e.pointerId !== chatResizeState.pointerId) return;
+    chatResizeState = null;
+    try {
+      localStorage.setItem("wf-chat-width-pct", String(chatWidthPct));
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function clampFloatingPos(x, y) {
     if (typeof window === "undefined") return { x, y };
@@ -1099,6 +1128,10 @@
       const saved = localStorage.getItem("wf-ui-style");
       applyUiStyle(saved || "classic");
       const rawTb = localStorage.getItem("wf-toolbar-prefs");
+      const savedChatW = Number(localStorage.getItem("wf-chat-width-pct"));
+      if (Number.isFinite(savedChatW) && savedChatW >= 25 && savedChatW <= 85) {
+        chatWidthPct = savedChatW;
+      }
       if (rawTb) {
         const parsed = JSON.parse(rawTb);
         if (parsed?.mode === "floating" || parsed?.mode === "ribbon") {
@@ -1891,7 +1924,37 @@
         {/if}
       </main>
 
-      <aside class="right-drawer">
+      {#if activeAgySession}
+        <aside class="right-drawer chat-drawer" style="width: {chatWidthPct}%;">
+          <div
+            class="chat-resizer"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="调整会话窗口宽度"
+            title="按住左右拖拽调整宽度"
+            tabindex="0"
+            onpointerdown={startChatResize}
+            onpointermove={moveChatResize}
+            onpointerup={endChatResize}
+            onpointercancel={endChatResize}
+          >
+            <span class="chat-resizer-grip"></span>
+          </div>
+          <AgyChatModal
+            docked={true}
+            session={activeAgySession}
+            sending={agySending}
+            onSend={sendAgyMessage}
+            onStop={stopAgySession}
+            onSuggestUi={(payload) => invoke("workflow/agy/suggest-ui", payload)}
+            onClose={() => {
+              activeAgySessionId = "";
+              activeAgySession = null;
+            }}
+          />
+        </aside>
+      {:else}
+        <aside class="right-drawer">
         {#if activeRunDetail}
           <div class="insp-head"><strong>{t("runDetailTitle")}</strong></div>
           <div class="meta-box">
@@ -1943,6 +2006,7 @@
           <div class="muted">{t("noRunsHint")}</div>
         {/if}
       </aside>
+      {/if}
     </div>
   {/if}
 
@@ -1963,20 +2027,6 @@
       detectedCliPath={agyDetectedCliPath}
       onSave={saveAgySettings}
       onClose={() => (agySettingsOpen = false)}
-    />
-  {/if}
-
-  {#if activeAgySession}
-    <AgyChatModal
-      session={activeAgySession}
-      sending={agySending}
-      onSend={sendAgyMessage}
-      onStop={stopAgySession}
-      onSuggestUi={(payload) => invoke("workflow/agy/suggest-ui", payload)}
-      onClose={() => {
-        activeAgySessionId = "";
-        activeAgySession = null;
-      }}
     />
   {/if}
 
@@ -3197,9 +3247,66 @@
   .runs-layout.has-chat {
     grid-template-columns: 1fr;
   }
-  .runs-layout.has-chat .canvas-wrap :global(.svelte-flow),
-  .runs-layout.has-chat .right-drawer {
+  .runs-layout.has-chat .canvas-wrap :global(.svelte-flow) {
     display: none;
+  }
+  .right-drawer.chat-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    min-width: 320px;
+    max-width: 90vw;
+    padding: 0;
+    overflow: visible;
+    border-left: 1px solid var(--wf-border-strong);
+    background: var(--wf-topbar);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.22);
+    animation: slideInRight 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .chat-resizer {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -5px;
+    width: 10px;
+    cursor: col-resize;
+    z-index: 45;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: none;
+  }
+  .chat-resizer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 4px;
+    width: 2px;
+    background: transparent;
+    transition: background 0.14s ease;
+  }
+  .chat-resizer:hover::before,
+  .chat-resizer:active::before {
+    background: #3b82f6;
+  }
+  .chat-resizer-grip {
+    position: relative;
+    width: 4px;
+    height: 44px;
+    border-radius: 999px;
+    background: var(--wf-border-strong);
+    border: 1px solid var(--wf-border);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    transition: background 0.14s ease, height 0.14s ease, border-color 0.14s ease;
+  }
+  .chat-resizer:hover .chat-resizer-grip,
+  .chat-resizer:active .chat-resizer-grip {
+    background: #3b82f6;
+    border-color: #60a5fa;
+    height: 58px;
   }
   .left-drawer {
     position: absolute;

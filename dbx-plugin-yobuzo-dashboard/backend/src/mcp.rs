@@ -1,8 +1,10 @@
 use serde_json::{json, Map, Value};
 
+use crate::aws_api;
 use crate::firebase::{self, FirebaseEnvInfo};
 use crate::plugin::DashboardPlugin;
 use crate::scope::ConnectionScope;
+use crate::sf_api;
 
 pub fn mcp_tools() -> Value {
     json!({
@@ -74,6 +76,81 @@ pub fn mcp_tools() -> Value {
                         }
                     },
                     "required": ["envName", "deviceToken"]
+                }
+            },
+            {
+                "name": "list_aws_profiles",
+                "description": "列出当前 DBX 连接允许范围内的 AWS SSO Profile 及其状态（valid/expired/unknown）、Region、Account ID 与剩余有效分钟数。调用 call_aws 前建议先调用此工具确认目标 Profile。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            },
+            {
+                "name": "call_aws",
+                "description": "在当前 DBX 连接允许的 AWS Profile 范围内执行只读 AWS CLI 命令（移植自 awslabs.aws_api_mcp_server，强制开启只读与敏感操作黑名单）。\n安全规则：\n1) 命令必须以 `aws <service> <operation>` 开头，严禁管道 |、重定向 >/<、命令替换 $()、变量展开、换行符或任何 Shell 操作符；\n2) 禁止在 cli_command 中传入 `--profile`（须通过 `profile` 参数指定，且受 DBX 连接的 aws_account_id / aws_profile_filter 限制）；\n3) 禁止 `file://` / `fileb://` 本机文件引用；\n4) 默认拒绝一切写操作及敏感读取（secretsmanager get-secret-value、ssm get-parameter*、kms decrypt、sts assume-role 等），并自动加载 ~/.aws/aws-api-mcp/mcp-security-policy.json 中的额外 denyList；\n5) 支持单条字符串或最多 20 条字符串数组批量执行。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cli_command": {
+                            "oneOf": [
+                                { "type": "string" },
+                                { "type": "array", "items": { "type": "string" } }
+                            ],
+                            "description": "单条或最多 20 条完整的只读 AWS CLI 命令（必须以 `aws ` 开头，不包含 `--profile`）。"
+                        },
+                        "profile": {
+                            "type": "string",
+                            "description": "可选：目标 AWS Profile 名称（从 list_aws_profiles 获取）。若允许范围内仅有 1 个 Profile 可省略。"
+                        },
+                        "region": {
+                            "type": "string",
+                            "description": "可选：覆盖默认 AWS Region（默认使用该 Profile 配置的 Region，否则 ap-northeast-1）。"
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000,
+                            "description": "可选：限制返回条数（自动附加 `--max-items`，适用于非 s3 服务）。"
+                        }
+                    },
+                    "required": ["cli_command"]
+                }
+            },
+            {
+                "name": "list_sf_orgs",
+                "description": "列出当前 DBX 连接允许范围内的 Salesforce Org（alias、username、orgId、instanceUrl、category、connectedStatus、expirationDate）。调用 call_sf 前建议先调用此工具确认目标 Org。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "skipConnectionStatus": {
+                            "type": "boolean",
+                            "description": "可选：是否跳过在线连接状态检查（默认 true，响应更快）。"
+                        }
+                    },
+                    "required": []
+                }
+            },
+            {
+                "name": "call_sf",
+                "description": "在当前 DBX 连接允许的 Salesforce Org 范围内执行只读 `sf` CLI 命令（Fail-Closed 白名单 + 防泄露拦截）。\n安全规则：\n1) 仅放行只读命令（如 `sf data query`、`sf data get record`、`sf data search`、`sf sobject describe`、`sf sobject list`、`sf org list*`、`sf org display`、`sf apex list log`/`get log`/`get test`、`sf alias list`、`sf config list`/`get`、`sf version`、`sf plugins`）；\n2) 禁止写操作与登录/登出/部署命令；\n3) 禁止在 cli_command 中传入 `--target-org`/`-o`/`--target-dev-hub`/`-v`（须通过 `target_org` 参数指定，且受 DBX 连接的 Org 类型过滤限制）；\n4) 禁止 `sf org display --verbose`（防泄露 SFDX Auth URL / Access Token）及任何 `--file`/`--output-dir`/`--output-file` 本机文件参数；\n5) 严禁 Shell 操作符及 cmd.exe `%`/`^` 展开；\n6) 支持单条字符串或最多 20 条字符串数组批量执行，自动附加 `--json`。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cli_command": {
+                            "oneOf": [
+                                { "type": "string" },
+                                { "type": "array", "items": { "type": "string" } }
+                            ],
+                            "description": "单条或最多 20 条完整的只读 `sf` CLI 命令（必须以 `sf ` 开头，不包含 `--target-org`）。"
+                        },
+                        "target_org": {
+                            "type": "string",
+                            "description": "可选：目标 Salesforce Org 的 alias 或 username（从 list_sf_orgs 获取）。若允许范围内仅有 1 个 Org 或命令无需 Org 可省略。"
+                        }
+                    },
+                    "required": ["cli_command"]
                 }
             }
         ]
@@ -317,6 +394,109 @@ fn handle_send_fcm(scope: Option<&ConnectionScope>, args: &Value) -> Value {
     tool_result_from_fcm(result)
 }
 
+fn handle_list_aws_profiles(plugin: &DashboardPlugin, scope: Option<&ConnectionScope>) -> Value {
+    match aws_api::list_allowed_profiles(plugin.aws_manager(), scope) {
+        Ok(profiles) => tool_ok(json!({ "profiles": profiles })),
+        Err(err) => tool_err(err),
+    }
+}
+
+fn handle_call_aws(
+    plugin: &DashboardPlugin,
+    scope: Option<&ConnectionScope>,
+    args: &Value,
+) -> Value {
+    let commands: Vec<String> = match args.get("cli_command") {
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(arr)) => {
+            let mut list = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return tool_err("cli_command 数组中的每一项都必须是字符串");
+                };
+                list.push(s.to_string());
+            }
+            list
+        }
+        _ => return tool_err("缺少必填参数 cli_command（支持字符串或字符串数组）"),
+    };
+
+    let profile = args.get("profile").and_then(Value::as_str);
+    let region = args.get("region").and_then(Value::as_str);
+    let max_results = args.get("max_results").and_then(Value::as_u64);
+
+    match aws_api::execute_batch(
+        plugin.aws_manager(),
+        scope,
+        &commands,
+        profile,
+        region,
+        max_results,
+    ) {
+        Ok(results) => {
+            let all_failed = !results.is_empty() && results.iter().all(|r| r.error.is_some());
+            let payload = json!({ "results": results });
+            if all_failed {
+                let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": true
+                })
+            } else {
+                tool_ok(payload)
+            }
+        }
+        Err(err) => tool_err(err),
+    }
+}
+
+fn handle_list_sf_orgs(scope: Option<&ConnectionScope>, args: &Value) -> Value {
+    let skip_status = args
+        .get("skipConnectionStatus")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    match sf_api::list_allowed_orgs(scope, skip_status) {
+        Ok(orgs) => tool_ok(json!({ "orgs": orgs })),
+        Err(err) => tool_err(err),
+    }
+}
+
+fn handle_call_sf(scope: Option<&ConnectionScope>, args: &Value) -> Value {
+    let commands: Vec<String> = match args.get("cli_command") {
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(arr)) => {
+            let mut list = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return tool_err("cli_command 数组中的每一项都必须是字符串");
+                };
+                list.push(s.to_string());
+            }
+            list
+        }
+        _ => return tool_err("缺少必填参数 cli_command（支持字符串或字符串数组）"),
+    };
+
+    let target_org = args.get("target_org").and_then(Value::as_str);
+
+    match sf_api::execute_batch(scope, &commands, target_org) {
+        Ok(results) => {
+            let all_failed = !results.is_empty() && results.iter().all(|r| r.error.is_some());
+            let payload = json!({ "results": results });
+            if all_failed {
+                let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+                json!({
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": true
+                })
+            } else {
+                tool_ok(payload)
+            }
+        }
+        Err(err) => tool_err(err),
+    }
+}
+
 pub fn mcp_call(plugin: &DashboardPlugin, params: &Value) -> Value {
     let tool = params
         .get("tool")
@@ -341,6 +521,10 @@ pub fn mcp_call(plugin: &DashboardPlugin, params: &Value) -> Value {
         "list_firebase_envs" => handle_list_envs(scope.as_ref()),
         "list_firebase_templates" => handle_list_templates(scope.as_ref(), &args),
         "send_fcm_message" => handle_send_fcm(scope.as_ref(), &args),
+        "list_aws_profiles" => handle_list_aws_profiles(plugin, scope.as_ref()),
+        "call_aws" => handle_call_aws(plugin, scope.as_ref(), &args),
+        "list_sf_orgs" => handle_list_sf_orgs(scope.as_ref(), &args),
+        "call_sf" => handle_call_sf(scope.as_ref(), &args),
         _ => tool_err(format!("未知工具: {tool}")),
     }
 }

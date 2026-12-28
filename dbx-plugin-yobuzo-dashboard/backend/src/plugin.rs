@@ -39,6 +39,10 @@ impl DashboardPlugin {
     pub fn scope_by_id(&self, id: &str) -> Option<ConnectionScope> {
         self.scopes.get(id)
     }
+
+    pub fn aws_manager(&self) -> &AwsLoginManager {
+        &self.aws
+    }
 }
 
 fn require_str<'a>(params: &'a Value, key: &str) -> Result<&'a str, PluginError> {
@@ -519,6 +523,42 @@ impl PluginHandler for DashboardPlugin {
                     profile,
                 )?;
                 Ok(monitor::fetch_jvm_metrics(url))
+            }
+            "dashboard/monitor/public-ip" => Ok(monitor::fetch_public_ip()),
+            "dashboard/monitor/api-catalog" => {
+                let loaded = config::load_config()?;
+                let raw_path = loaded.config.settings.api_catalog_path.trim();
+                if raw_path.is_empty() {
+                    return Ok(json!({ "source": "builtin", "routes": Value::Null }));
+                }
+                match std::fs::read_to_string(raw_path) {
+                    Ok(content) => match serde_json::from_str::<Value>(&content) {
+                        Ok(val) => {
+                            let routes = if val.is_array() {
+                                val
+                            } else {
+                                val.get("routes").cloned().unwrap_or(Value::Null)
+                            };
+                            Ok(json!({
+                                "source": "external",
+                                "path": raw_path,
+                                "routes": routes,
+                            }))
+                        }
+                        Err(e) => Ok(json!({
+                            "source": "builtin",
+                            "path": raw_path,
+                            "error": format!("Invalid JSON in apiCatalogPath: {e}"),
+                            "routes": Value::Null,
+                        })),
+                    },
+                    Err(e) => Ok(json!({
+                        "source": "builtin",
+                        "path": raw_path,
+                        "error": format!("Failed to read apiCatalogPath: {e}"),
+                        "routes": Value::Null,
+                    })),
+                }
             }
             "dashboard/monitor/board/get" => {
                 let loaded = config::load_config()?;

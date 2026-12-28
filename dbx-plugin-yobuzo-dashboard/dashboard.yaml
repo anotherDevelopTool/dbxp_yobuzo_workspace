@@ -2,6 +2,7 @@ version: 1
 settings:
   awsCliPath: aws
   sfCliPath: sf
+  apiCatalogPath: ''
   awsPollIntervalSec: 60
   theme: auto
 layout:
@@ -83,6 +84,52 @@ presets:
     - label: Developer Console
       path: /_ui/common/apex/debug/ApexCSIPage
 monitorBoards:
+  new-prod-readonly:
+    region: ap-northeast-1
+    hours: 24
+    widgets:
+    - id: ecs-mem-my6y7bjv-f5vl
+      kind: cloudwatch_metric
+      title: ECS · server-service-prod-1 · MemoryUtilization
+      subtitle: ecs-cluster-prod-1c/server-service-prod-1
+      colSpan: 6
+      config:
+        dimensions:
+          ClusterName: ecs-cluster-prod-1c
+          ServiceName: server-service-prod-1
+        metricName: MemoryUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · server-service-prod-1
+        scale: 1
+        unit: '%'
+    - id: ecs-cpu-my71s1xa-oudm
+      kind: cloudwatch_metric
+      title: ECS · admin-service-prod-1 · CPUUtilization
+      subtitle: ecs-cluster-prod-1a/admin-service-prod-1
+      colSpan: 6
+      config:
+        dimensions:
+          ClusterName: ecs-cluster-prod-1a
+          ServiceName: admin-service-prod-1
+        metricName: CPUUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · admin-service-prod-1
+        scale: 1
+        unit: '%'
+    - id: ecs-mem-my71s1xa-9cz7
+      kind: cloudwatch_metric
+      title: ECS · admin-service-prod-1 · MemoryUtilization
+      subtitle: ecs-cluster-prod-1a/admin-service-prod-1
+      colSpan: 6
+      config:
+        dimensions:
+          ClusterName: ecs-cluster-prod-1a
+          ServiceName: admin-service-prod-1
+        metricName: MemoryUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · admin-service-prod-1
+        scale: 1
+        unit: '%'
   new-staging:
     region: ap-northeast-1
     hours: 24
@@ -187,3 +234,34 @@ monitorBoards:
         pathFilter: ''
         startTime: 2026-12-24T07:39:16.000Z
         timeMode: absolute
+  staging-readonly:
+    region: ap-northeast-1
+    hours: 24
+    widgets:
+    - id: api-my6wqhvk-jms4
+      kind: api_latency
+      title: API 调用与响应耗时 · /ecs/staging-server-container-2
+      subtitle: 最近 10m · 已排除健康检查
+      colSpan: 15
+      config:
+        endTime: ''
+        excludeHealthCheck: true
+        logGroup: /ecs/staging-server-container-2
+        minutes: 10
+        onlyMyIp: false
+        pathFilter: ''
+        startTime: ''
+        timeMode: relative
+    - id: lambda-my7214v2-13rp
+      kind: lambda_overview
+      title: Lambda 全景监控
+      subtitle: /aws/lambda/* · 最近 60m
+      colSpan: 30
+      config:
+        endTime: ''
+        logGroupPrefix: /aws/lambda/
+        minutes: 60
+        nameFilter: ''
+        onlyActive: false
+        startTime: ''
+        timeMode: relative
