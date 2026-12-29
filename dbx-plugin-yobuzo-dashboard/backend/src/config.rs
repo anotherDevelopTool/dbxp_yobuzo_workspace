@@ -187,8 +187,28 @@ pub struct PresetsConfig {
     pub aws_profiles: Vec<AwsProfilePreset>,
     #[serde(default)]
     pub ssm_tunnels: Vec<SsmTunnelPreset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssm_targets: Vec<SsmOptionPreset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssm_remote_hosts: Vec<SsmOptionPreset>,
     #[serde(default)]
     pub salesforce: SalesforcePreset,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SsmOptionPreset {
+    pub value: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -417,6 +437,40 @@ pub fn save_monitor_board(
         .config
         .monitor_boards
         .insert(profile.to_string(), board);
+    let serialized = serde_yaml::to_string(&loaded.config)
+        .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
+    save_raw_config(&serialized)
+}
+
+pub fn upsert_aws_profile_preset(preset: AwsProfilePreset) -> Result<ConfigLoadResult, PluginError> {
+    let mut loaded = load_config()?;
+    if let Some(existing) = loaded
+        .config
+        .presets
+        .aws_profiles
+        .iter_mut()
+        .find(|item| item.name == preset.name)
+    {
+        *existing = preset;
+    } else {
+        loaded.config.presets.aws_profiles.push(preset);
+    }
+    let serialized = serde_yaml::to_string(&loaded.config)
+        .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
+    save_raw_config(&serialized)
+}
+
+pub fn delete_aws_profile_preset(name: &str) -> Result<ConfigLoadResult, PluginError> {
+    let mut loaded = load_config()?;
+    let before = loaded.config.presets.aws_profiles.len();
+    loaded
+        .config
+        .presets
+        .aws_profiles
+        .retain(|item| item.name != name);
+    if loaded.config.presets.aws_profiles.len() == before {
+        return Ok(loaded);
+    }
     let serialized = serde_yaml::to_string(&loaded.config)
         .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
     save_raw_config(&serialized)

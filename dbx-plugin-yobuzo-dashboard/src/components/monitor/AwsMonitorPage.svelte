@@ -96,7 +96,70 @@
   let rangeEndTime = $state("");
   let tzOffset = $state(8);
   let showBand = $state(true);
+  let autoRefreshMin = $state(5);
+  let rdsAutoRefreshTick = $state(0);
+  let lastAutoRefreshAt = $state("");
   let saving = $state(false);
+
+  function autoRefreshStorageKey(profile) {
+    return `yobuzo_mon_autorefresh_${profile || "default"}`;
+  }
+
+  function loadAutoRefreshPref(profile) {
+    try {
+      const raw = localStorage.getItem(autoRefreshStorageKey(profile));
+      if (raw !== null) {
+        const n = Number(raw);
+        if ([0, 1, 3, 5, 10, 30].includes(n)) {
+          autoRefreshMin = n;
+          return;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    autoRefreshMin = 5;
+  }
+
+  function handleAutoRefreshChange(e) {
+    const n = Number(e.currentTarget.value);
+    autoRefreshMin = [0, 1, 3, 5, 10, 30].includes(n) ? n : 5;
+    try {
+      localStorage.setItem(autoRefreshStorageKey(session?.profile), String(autoRefreshMin));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function refreshNonLogWidgets() {
+    if (!session?.profile || !isProfileStillValid || authExpiredMsg) return;
+    if (!widgets.length) return;
+    const metricTargets = widgets.filter(
+      (w) => w.kind === "cloudwatch_metric" && !loadingMap[w.id]
+    );
+    if (metricTargets.length > 0) {
+      fetchMetricWidgets(metricTargets);
+    }
+    for (const w of widgets) {
+      if (w.kind === "jvm_prometheus" && w.config?.url && !loadingMap[w.id]) {
+        fetchJvmWidget(w);
+      }
+    }
+    if (widgets.some((w) => w.kind === "rds_internal" && w.config?.connectionId && !loadingMap[w.id])) {
+      rdsAutoRefreshTick += 1;
+    }
+    lastAutoRefreshAt = new Date().toLocaleTimeString([], { hour12: false });
+  }
+
+  $effect(() => {
+    const mins = autoRefreshMin;
+    const prof = session?.profile;
+    if (!prof || mins <= 0) return;
+    const timer = setInterval(() => {
+      refreshNonLogWidgets();
+    }, mins * 60_000);
+    return () => clearInterval(timer);
+  });
   let dragOverCanvas = $state(false);
   let draggingWidgetId = $state("");
   let authExpiredMsg = $state("");
@@ -968,6 +1031,7 @@
       metricDataMap = {};
       jvmDataMap = {};
       logsDataMap = {};
+      loadAutoRefreshPref(session.profile);
       discover();
       loadBoard();
     }
@@ -1026,6 +1090,27 @@
       <label class="mon-check">
         <input type="checkbox" bind:checked={showBand} />
         <span>{t("minMax")}</span>
+      </label>
+
+      <label
+        class="mon-autorefresh-wrap"
+        class:is-on={autoRefreshMin > 0}
+        title={`自动刷新非日志类 Widget（CloudWatch 指标 / JVM / RDS）${lastAutoRefreshAt ? `\n上次自动刷新: ${lastAutoRefreshAt}` : ""}`}
+      >
+        <span class="mon-ar-dot"></span>
+        <select
+          class="input mon-ctrl-select mon-ar-select"
+          value={autoRefreshMin}
+          onchange={handleAutoRefreshChange}
+          aria-label="Auto refresh interval for non-log widgets"
+        >
+          <option value={0}>Auto: Off</option>
+          <option value={1}>Auto: 1m</option>
+          <option value={3}>Auto: 3m</option>
+          <option value={5}>Auto: 5m</option>
+          <option value={10}>Auto: 10m</option>
+          <option value={30}>Auto: 30m</option>
+        </select>
       </label>
 
       <div class="mon-toolbar-icons">
@@ -1311,6 +1396,7 @@
                   widget={w}
                   data={rdsInternalDataMap[w.id]}
                   loading={Boolean(loadingMap[w.id])}
+                  autoRefreshTick={rdsAutoRefreshTick}
                   onSetData={(d) => (rdsInternalDataMap = { ...rdsInternalDataMap, [w.id]: d })}
                   onSetLoading={(v) => {
                     if (v) loadingMap = { ...loadingMap, [w.id]: true };
@@ -1439,6 +1525,34 @@
     color: var(--text);
     cursor: pointer;
     user-select: none;
+  }
+  .mon-autorefresh-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 2px 0 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card);
+  }
+  .mon-autorefresh-wrap.is-on {
+    border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  }
+  .mon-ar-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted);
+    flex-shrink: 0;
+  }
+  .mon-autorefresh-wrap.is-on .mon-ar-dot {
+    background: var(--ok);
+  }
+  .mon-ar-select {
+    border: none !important;
+    background: transparent !important;
+    padding: 3px 4px !important;
+    font-size: 11.5px;
   }
   .mon-toolbar-icons {
     display: inline-flex;

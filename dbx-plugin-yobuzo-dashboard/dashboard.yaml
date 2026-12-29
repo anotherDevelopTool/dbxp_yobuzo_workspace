@@ -63,6 +63,18 @@ presets:
     localPort: 9010
     documentName: AWS-StartPortForwardingSession
     notes: 127.0.0.1:9010 -> i-01ec0d93f554fe3b4:9010 (StartPortForwardingSession)
+  ssmTargets:
+  - value: i-01ec0d93f554fe3b4
+    label: yobuzo-staging-appserver-al2023-1a
+    port: null
+    region: ap-northeast-1
+    accountId: '795834144449'
+  ssmRemoteHosts:
+  - value: yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com
+    label: Staging RDS01 (MySQL)
+    port: 3306
+    region: null
+    accountId: '795834144449'
   salesforce:
     defaultOpenPath: ''
     hideExpiredScratch: false
@@ -236,32 +248,41 @@ monitorBoards:
         timeMode: absolute
   staging-readonly:
     region: ap-northeast-1
-    hours: 24
+    hours: 72
     widgets:
-    - id: api-my6wqhvk-jms4
-      kind: api_latency
-      title: API 调用与响应耗时 · /ecs/staging-server-container-2
-      subtitle: 最近 10m · 已排除健康检查
-      colSpan: 15
-      config:
-        endTime: ''
-        excludeHealthCheck: true
-        logGroup: /ecs/staging-server-container-2
-        minutes: 10
-        onlyMyIp: false
-        pathFilter: ''
-        startTime: ''
-        timeMode: relative
-    - id: lambda-my7214v2-13rp
-      kind: lambda_overview
-      title: Lambda 全景监控
-      subtitle: /aws/lambda/* · 最近 60m
+    - id: ecs-cpu-my86ot2f-6fy0
+      kind: cloudwatch_metric
+      title: ECS · staging-server-container-2 · CPUUtilization
+      subtitle: default/staging-server-container-2
       colSpan: 30
       config:
-        endTime: ''
-        logGroupPrefix: /aws/lambda/
-        minutes: 60
-        nameFilter: ''
-        onlyActive: false
-        startTime: ''
-        timeMode: relative
+        dimensions:
+          ClusterName: default
+          ServiceName: staging-server-container-2
+        metricName: CPUUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · staging-server-container-2
+        scale: 1
+        unit: '%'
+    - id: ecs-mem-my86ot2f-s33x
+      kind: cloudwatch_metric
+      title: ECS · staging-server-container-2 · MemoryUtilization
+      subtitle: default/staging-server-container-2
+      colSpan: 30
+      config:
+        dimensions:
+          ClusterName: default
+          ServiceName: staging-server-container-2
+        metricName: MemoryUtilization
+        namespace: AWS/ECS
+        resourceLabel: ECS · staging-server-container-2
+        scale: 1
+        unit: '%'
+    - id: rdsint-my86tu4z-lxuj
+      kind: rds_internal
+      title: RDS 内部状态 (DBX 连接)
+      subtitle: ''
+      colSpan: 60
+      config:
+        connectionId: ''
+        connectionName: ''

@@ -38,6 +38,7 @@ pub fn list_orgs(
     }
 
     let output = hidden_command(sf_cli)
+        .env("NODE_NO_WARNINGS", "1")
         .args(&args)
         .stdin(Stdio::null())
         .output()
@@ -194,19 +195,20 @@ pub fn open_org(sf_cli: &str, target: &str, path: Option<&str>) -> Result<Value,
     }
 
     let output = hidden_command(sf_cli)
+        .env("NODE_NO_WARNINGS", "1")
         .args(&args)
         .stdin(Stdio::null())
         .output()
         .map_err(|err| PluginError::new(-32000, format!("执行 sf org open 失败: {err}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let msg = extract_sf_error(&output);
         return Err(PluginError::new(
             -32000,
-            if stderr.is_empty() {
+            if msg.is_empty() {
                 "sf org open 失败".to_string()
             } else {
-                stderr
+                msg
             },
         ));
     }
@@ -288,6 +290,45 @@ pub fn login_org_web(
     Ok(json!({ "started": true }))
 }
 
+fn extract_sf_error(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(json_slice) = extract_json_object(&stdout) {
+        if let Ok(val) = serde_json::from_str::<Value>(json_slice) {
+            if let Some(msg) = val.get("message").and_then(Value::as_str) {
+                let trimmed = msg.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+            if let Some(name) = val.get("name").and_then(Value::as_str) {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let cleaned_stderr: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && !l.contains("DeprecationWarning")
+                && !l.contains("--trace-deprecation")
+                && !l.contains("NODE_TLS_REJECT_UNAUTHORIZED")
+        })
+        .collect();
+    if !cleaned_stderr.is_empty() {
+        return cleaned_stderr.join(" ");
+    }
+    let raw_stdout = stdout.trim();
+    if !raw_stdout.is_empty() {
+        return raw_stdout.to_string();
+    }
+    stderr.trim().to_string()
+}
+
 pub fn set_default_org(sf_cli: &str, target: &str) -> Result<Value, PluginError> {
     let target_trimmed = target.trim();
     if target_trimmed.is_empty() {
@@ -295,14 +336,14 @@ pub fn set_default_org(sf_cli: &str, target: &str) -> Result<Value, PluginError>
     }
     let kv = format!("target-org={target_trimmed}");
     let output = hidden_command(sf_cli)
-        .args(["config", "set", &kv, "--json"])
+        .env("NODE_NO_WARNINGS", "1")
+        .args(["config", "set", &kv, "--global", "--json"])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| PluginError::new(-32000, format!("执行 sf config set 失败: {err}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PluginError::new(-32000, stderr));
+        return Err(PluginError::new(-32000, extract_sf_error(&output)));
     }
 
     Ok(json!({ "success": true, "target": target_trimmed }))
@@ -315,14 +356,14 @@ pub fn set_default_dev_hub(sf_cli: &str, target: &str) -> Result<Value, PluginEr
     }
     let kv = format!("target-dev-hub={target_trimmed}");
     let output = hidden_command(sf_cli)
-        .args(["config", "set", &kv, "--json"])
+        .env("NODE_NO_WARNINGS", "1")
+        .args(["config", "set", &kv, "--global", "--json"])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| PluginError::new(-32000, format!("执行 sf config set 失败: {err}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PluginError::new(-32000, stderr));
+        return Err(PluginError::new(-32000, extract_sf_error(&output)));
     }
 
     Ok(json!({ "success": true, "target": target_trimmed }))
@@ -397,14 +438,14 @@ pub fn set_alias(sf_cli: &str, alias: &str, username: &str) -> Result<Value, Plu
     }
     let kv = format!("{alias_trimmed}={user_trimmed}");
     let output = hidden_command(sf_cli)
+        .env("NODE_NO_WARNINGS", "1")
         .args(["alias", "set", &kv, "--json"])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| PluginError::new(-32000, format!("执行 sf alias set 失败: {err}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PluginError::new(-32000, stderr));
+        return Err(PluginError::new(-32000, extract_sf_error(&output)));
     }
 
     Ok(json!({ "success": true, "alias": alias_trimmed, "username": user_trimmed }))
@@ -416,14 +457,14 @@ pub fn delete_scratch_org(sf_cli: &str, target: &str) -> Result<Value, PluginErr
         return Err(PluginError::new(-32602, "Target org 不能为空"));
     }
     let output = hidden_command(sf_cli)
+        .env("NODE_NO_WARNINGS", "1")
         .args(["org", "delete", "scratch", "-o", target_trimmed, "--no-prompt", "--json"])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| PluginError::new(-32000, format!("执行 sf org delete scratch 失败: {err}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PluginError::new(-32000, stderr));
+        return Err(PluginError::new(-32000, extract_sf_error(&output)));
     }
 
     Ok(json!({ "deleted": true, "target": target_trimmed }))
@@ -435,14 +476,14 @@ pub fn logout_org(sf_cli: &str, target: &str) -> Result<Value, PluginError> {
         return Err(PluginError::new(-32602, "Target org 不能为空"));
     }
     let output = hidden_command(sf_cli)
+        .env("NODE_NO_WARNINGS", "1")
         .args(["org", "logout", "-o", target_trimmed, "--no-prompt", "--json"])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| PluginError::new(-32000, format!("执行 sf org logout 失败: {err}")))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(PluginError::new(-32000, stderr));
+        return Err(PluginError::new(-32000, extract_sf_error(&output)));
     }
 
     Ok(json!({ "success": true, "target": target_trimmed }))

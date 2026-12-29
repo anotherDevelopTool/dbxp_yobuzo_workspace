@@ -232,12 +232,12 @@ impl AwsLoginManager {
             }
         }
 
-        // Sort all profiles alphabetically by profile name (case-insensitive)
+        // Sort profiles: Staging first (0), others middle (1), PROD last (2), then alphabetically by name
         let mut result: Vec<AwsProfileStatus> = merged.into_values().collect();
         result.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
+            profile_env_rank(a)
+                .cmp(&profile_env_rank(b))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.name.cmp(&b.name))
         });
         result
@@ -465,43 +465,63 @@ pub fn logout_profile(aws_cli: &str, profile: &str) -> Result<Value, PluginError
         return Err(PluginError::new(-32602, "Profile name cannot be empty"));
     }
 
-    let _ = hidden_command(aws_cli)
-        .args(["sso", "logout", "--profile", profile_name])
-        .stdin(Stdio::null())
-        .output();
-
-    // Ensure matching local SSO cache token is also removed so status immediately becomes expired.
-    // When sso_session is configured, only remove that session's SHA1 cache file for strict isolation.
+    // AWS CLI v2 `aws sso logout --profile <name>` clears cached SSO tokens globally
+    // across sessions sharing the same portal/start_url. When the profile uses an
+    // independent `sso_session`, remove ONLY that session's SHA1 cache file so other
+    // profiles/sessions remain logged in.
     let parsed = parse_aws_config();
     if let Some(prof) = parsed.get(profile_name) {
-        if let Some(home) = home_dir() {
-            let cache_dir = home.join(".aws").join("sso").join("cache");
-            if let Some(session_name) = prof.sso_session.as_deref() {
-                let target_file = cache_dir.join(format!("{}.json", sha1_hex(session_name)));
+        if let Some(session_name) = prof.sso_session.as_deref() {
+            if let Some(home) = home_dir() {
+                let target_file = home
+                    .join(".aws")
+                    .join("sso")
+                    .join("cache")
+                    .join(format!("{}.json", sha1_hex(session_name)));
                 let _ = fs::remove_file(target_file);
-            } else if let Some(start_url) = prof.sso_start_url.as_deref() {
-                if let Ok(read_dir) = fs::read_dir(cache_dir) {
-                    for dir_entry in read_dir.flatten() {
-                        let path = dir_entry.path();
-                        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                            continue;
-                        }
-                        if let Ok(content) = fs::read_to_string(&path) {
-                            if let Ok(entry) = serde_json::from_str::<SsoCacheEntry>(&content) {
-                                if entry.start_url.as_deref() == Some(start_url) {
-                                    let _ = fs::remove_file(&path);
-                                }
+            }
+            return Ok(json!({
+                "loggedOut": true,
+                "profile": profile_name,
+                "isolated": true,
+                "ssoSession": session_name,
+            }));
+        }
+
+        let _ = hidden_command(aws_cli)
+            .args(["sso", "logout", "--profile", profile_name])
+            .stdin(Stdio::null())
+            .output();
+
+        if let (Some(home), Some(start_url)) = (home_dir(), prof.sso_start_url.as_deref()) {
+            let cache_dir = home.join(".aws").join("sso").join("cache");
+            if let Ok(read_dir) = fs::read_dir(cache_dir) {
+                for dir_entry in read_dir.flatten() {
+                    let path = dir_entry.path();
+                    if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Ok(content) = fs::read_to_string(&path) {
+                        if let Ok(entry) = serde_json::from_str::<SsoCacheEntry>(&content) {
+                            if entry.start_url.as_deref() == Some(start_url) {
+                                let _ = fs::remove_file(&path);
                             }
                         }
                     }
                 }
             }
         }
+    } else {
+        let _ = hidden_command(aws_cli)
+            .args(["sso", "logout", "--profile", profile_name])
+            .stdin(Stdio::null())
+            .output();
     }
 
     Ok(json!({
         "loggedOut": true,
         "profile": profile_name,
+        "isolated": false,
     }))
 }
 
@@ -666,5 +686,372 @@ fn evaluate_sso_status(
         ("valid".to_string(), Some(exp_str), Some(diff_mins))
     } else {
         ("expired".to_string(), Some(exp_str), Some(diff_mins))
+    }
+}
+
+fn contains_env_token(text: &str, tokens: &[&str]) -> bool {
+    let lower = text.to_lowercase();
+    for part in lower.split(|c: char| matches!(c, '-' | '_' | '.' | '/' | ' ' | '\t')) {
+        if tokens.contains(&part) {
+            return true;
+        }
+    }
+    false
+}
+
+fn profile_env_rank(p: &AwsProfileStatus) -> u8 {
+    let fields = [
+        p.name.as_str(),
+        p.label.as_str(),
+        p.description.as_deref().unwrap_or(""),
+    ];
+    if fields
+        .iter()
+        .any(|s| contains_env_token(s, &["prod", "production"]))
+    {
+        return 2;
+    }
+    if fields
+        .iter()
+        .any(|s| contains_env_token(s, &["staging", "stg"]))
+    {
+        return 0;
+    }
+    1
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddAwsProfileParams {
+    pub name: String,
+    pub sso_start_url: String,
+    pub sso_region: String,
+    pub sso_account_id: String,
+    pub sso_role_name: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub sso_session: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+fn validate_profile_name(name: &str) -> Result<(), PluginError> {
+    if name.is_empty() {
+        return Err(PluginError::new(-32602, "Profile 名称不能为空"));
+    }
+    if name.len() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(PluginError::new(
+            -32602,
+            "Profile 名称仅支持字母、数字、-、_、.，最长 64 位",
+        ));
+    }
+    Ok(())
+}
+
+fn remove_ini_section(content: &str, target_header: &str) -> (String, bool) {
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    let mut removed = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if trimmed == target_header {
+                skipping = true;
+                removed = true;
+                continue;
+            } else {
+                skipping = false;
+            }
+        }
+        if !skipping {
+            kept_lines.push(line);
+        }
+    }
+
+    let mut out = kept_lines.join("\n");
+    // Trim excessive trailing blank lines
+    while out.ends_with("\n\n\n") {
+        out.pop();
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    (out, removed)
+}
+
+pub fn add_profile(params: &AddAwsProfileParams) -> Result<Value, PluginError> {
+    let name = params.name.trim();
+    validate_profile_name(name)?;
+
+    let start_url = params.sso_start_url.trim();
+    let sso_region = params.sso_region.trim();
+    let account_id = params.sso_account_id.trim();
+    let role_name = params.sso_role_name.trim();
+    if start_url.is_empty() || sso_region.is_empty() || account_id.is_empty() || role_name.is_empty() {
+        return Err(PluginError::new(
+            -32602,
+            "SSO Start URL、SSO Region、Account ID、Role Name 均为必填项",
+        ));
+    }
+    if !start_url.starts_with("https://") {
+        return Err(PluginError::new(-32602, "SSO Start URL 必须以 https:// 开头"));
+    }
+    if !account_id.chars().all(|c| c.is_ascii_digit()) || account_id.len() != 12 {
+        return Err(PluginError::new(-32602, "AWS Account ID 必须为 12 位数字"));
+    }
+
+    let cli_region = params
+        .region
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(sso_region);
+    let session_name = params
+        .sso_session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
+    validate_profile_name(session_name)?;
+
+    let home = home_dir().ok_or_else(|| PluginError::new(-32000, "无法定位用户主目录"))?;
+    let aws_dir = home.join(".aws");
+    fs::create_dir_all(&aws_dir)
+        .map_err(|e| PluginError::new(-32000, format!("创建 ~/.aws 目录失败: {e}")))?;
+    let config_path = aws_dir.join("config");
+    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+
+    let prof_header = format!("[profile {name}]");
+    let default_header = "[default]";
+    if existing.lines().any(|l| {
+        let t = l.trim();
+        t == prof_header || (name == "default" && t == default_header)
+    }) {
+        return Err(PluginError::new(
+            -32602,
+            format!("Profile `{name}` 已存在于 ~/.aws/config 中"),
+        ));
+    }
+
+    let mut next = existing;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+
+    let session_header = format!("[sso-session {session_name}]");
+    let has_session = next.lines().any(|l| l.trim() == session_header);
+    if !has_session {
+        if !next.is_empty() {
+            next.push('\n');
+        }
+        next.push_str(&format!(
+            "{session_header}\nsso_start_url = {start_url}\nsso_region = {sso_region}\nsso_registration_scopes = sso:account:access\n"
+        ));
+    }
+
+    if !next.is_empty() {
+        next.push('\n');
+    }
+    let header_to_write = if name == "default" {
+        "[default]".to_string()
+    } else {
+        prof_header
+    };
+    next.push_str(&format!(
+        "{header_to_write}\nsso_session = {session_name}\nsso_account_id = {account_id}\nsso_role_name = {role_name}\nregion = {cli_region}\noutput = json\n"
+    ));
+
+    fs::write(&config_path, next)
+        .map_err(|e| PluginError::new(-32000, format!("写入 ~/.aws/config 失败: {e}")))?;
+
+    Ok(json!({
+        "added": true,
+        "name": name,
+        "ssoSession": session_name,
+        "region": cli_region,
+        "accountId": account_id,
+        "roleName": role_name,
+    }))
+}
+
+pub fn update_profile(params: &AddAwsProfileParams) -> Result<Value, PluginError> {
+    let name = params.name.trim();
+    validate_profile_name(name)?;
+
+    let start_url = params.sso_start_url.trim();
+    let sso_region = params.sso_region.trim();
+    let account_id = params.sso_account_id.trim();
+    let role_name = params.sso_role_name.trim();
+    if start_url.is_empty() || sso_region.is_empty() || account_id.is_empty() || role_name.is_empty() {
+        return Err(PluginError::new(
+            -32602,
+            "SSO Start URL、SSO Region、Account ID、Role Name 均为必填项",
+        ));
+    }
+    if !start_url.starts_with("https://") {
+        return Err(PluginError::new(-32602, "SSO Start URL 必须以 https:// 开头"));
+    }
+    if !account_id.chars().all(|c| c.is_ascii_digit()) || account_id.len() != 12 {
+        return Err(PluginError::new(-32602, "AWS Account ID 必须为 12 位数字"));
+    }
+
+    let cli_region = params
+        .region
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(sso_region);
+    let session_name = params
+        .sso_session
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name);
+    validate_profile_name(session_name)?;
+
+    let home = home_dir().ok_or_else(|| PluginError::new(-32000, "无法定位用户主目录"))?;
+    let aws_dir = home.join(".aws");
+    fs::create_dir_all(&aws_dir)
+        .map_err(|e| PluginError::new(-32000, format!("创建 ~/.aws 目录失败: {e}")))?;
+    let config_path = aws_dir.join("config");
+    let existing = fs::read_to_string(&config_path).unwrap_or_default();
+    let parsed_before = parse_aws_config();
+
+    let header = if name == "default" {
+        "[default]".to_string()
+    } else {
+        format!("[profile {name}]")
+    };
+    let (mut next, _) = remove_ini_section(&existing, &header);
+
+    // Update [sso-session <session_name>] only if it doesn't exist or isn't shared by another profile
+    let session_header = format!("[sso-session {session_name}]");
+    let has_session = next.lines().any(|l| l.trim() == session_header);
+    let shared_by_other = parsed_before
+        .iter()
+        .any(|(k, v)| k != name && v.sso_session.as_deref() == Some(session_name));
+
+    if !has_session {
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        if !next.is_empty() {
+            next.push('\n');
+        }
+        next.push_str(&format!(
+            "{session_header}\nsso_start_url = {start_url}\nsso_region = {sso_region}\nsso_registration_scopes = sso:account:access\n"
+        ));
+    } else if !shared_by_other {
+        let (stripped, _) = remove_ini_section(&next, &session_header);
+        next = stripped;
+        if !next.is_empty() && !next.ends_with('\n') {
+            next.push('\n');
+        }
+        if !next.is_empty() {
+            next.push('\n');
+        }
+        next.push_str(&format!(
+            "{session_header}\nsso_start_url = {start_url}\nsso_region = {sso_region}\nsso_registration_scopes = sso:account:access\n"
+        ));
+    }
+
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    if !next.is_empty() {
+        next.push('\n');
+    }
+    next.push_str(&format!(
+        "{header}\nsso_session = {session_name}\nsso_account_id = {account_id}\nsso_role_name = {role_name}\nregion = {cli_region}\noutput = json\n"
+    ));
+
+    fs::write(&config_path, next)
+        .map_err(|e| PluginError::new(-32000, format!("更新 ~/.aws/config 失败: {e}")))?;
+
+    Ok(json!({
+        "updated": true,
+        "name": name,
+        "ssoSession": session_name,
+        "region": cli_region,
+        "accountId": account_id,
+        "roleName": role_name,
+    }))
+}
+
+pub fn delete_profile(name: &str) -> Result<Value, PluginError> {
+    let profile_name = name.trim();
+    validate_profile_name(profile_name)?;
+
+    let parsed_before = parse_aws_config();
+    let target_session = parsed_before
+        .get(profile_name)
+        .and_then(|p| p.sso_session.clone());
+
+    let home = home_dir().ok_or_else(|| PluginError::new(-32000, "无法定位用户主目录"))?;
+    let config_path = home.join(".aws").join("config");
+    let mut removed_from_config = false;
+
+    if config_path.exists() {
+        let content = fs::read_to_string(&config_path)
+            .map_err(|e| PluginError::new(-32000, format!("读取 ~/.aws/config 失败: {e}")))?;
+        let header = if profile_name == "default" {
+            "[default]".to_string()
+        } else {
+            format!("[profile {profile_name}]")
+        };
+        let (mut updated, removed) = remove_ini_section(&content, &header);
+        removed_from_config = removed;
+
+        // Only remove [sso-session <name>] and its cache if no other profile still uses it
+        if let Some(ref sess) = target_session {
+            let shared = parsed_before
+                .iter()
+                .any(|(k, v)| k != profile_name && v.sso_session.as_deref() == Some(sess.as_str()));
+            if !shared {
+                let sess_header = format!("[sso-session {sess}]");
+                let (updated2, _) = remove_ini_section(&updated, &sess_header);
+                updated = updated2;
+                let cache_file = home
+                    .join(".aws")
+                    .join("sso")
+                    .join("cache")
+                    .join(format!("{}.json", sha1_hex(sess)));
+                let _ = fs::remove_file(cache_file);
+            }
+        }
+
+        if removed {
+            fs::write(&config_path, updated)
+                .map_err(|e| PluginError::new(-32000, format!("更新 ~/.aws/config 失败: {e}")))?;
+        }
+    }
+
+    Ok(json!({
+        "deleted": true,
+        "name": profile_name,
+        "removedFromConfig": removed_from_config,
+    }))
+}
+
+#[cfg(test)]
+mod profile_mgmt_tests {
+    use super::remove_ini_section;
+
+    #[test]
+    fn removes_only_target_ini_section() {
+        let input = "[sso-session stg]\nsso_start_url = https://a.awsapps.com/start\n\n[profile stg]\nsso_session = stg\nregion = ap-northeast-1\n\n[profile prod]\nsso_session = prod\nregion = ap-northeast-1\n";
+        let (out, removed) = remove_ini_section(input, "[profile stg]");
+        assert!(removed);
+        assert!(!out.contains("[profile stg]"));
+        assert!(out.contains("[sso-session stg]"));
+        assert!(out.contains("[profile prod]"));
     }
 }

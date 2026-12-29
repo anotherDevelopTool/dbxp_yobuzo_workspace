@@ -179,6 +179,48 @@ impl PluginHandler for DashboardPlugin {
                 let profile = require_str(&params, "profile")?;
                 aws::logout_profile(&loaded.config.settings.aws_cli_path, profile)
             }
+            "dashboard/aws/profile/add" => {
+                let add_params: aws::AddAwsProfileParams = serde_json::from_value(params)
+                    .map_err(|err| PluginError::new(-32602, format!("Profile 参数无效: {err}")))?;
+                let res = aws::add_profile(&add_params)?;
+                if add_params.label.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || add_params.description.as_deref().is_some_and(|s| !s.trim().is_empty())
+                {
+                    let preset = config::AwsProfilePreset {
+                        name: add_params.name.trim().to_string(),
+                        label: add_params.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        region: add_params.region.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        color: Some("amber".to_string()),
+                        description: add_params.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                    };
+                    let _ = config::upsert_aws_profile_preset(preset);
+                }
+                Ok(res)
+            }
+            "dashboard/aws/profile/update" => {
+                let upd_params: aws::AddAwsProfileParams = serde_json::from_value(params)
+                    .map_err(|err| PluginError::new(-32602, format!("Profile 参数无效: {err}")))?;
+                let res = aws::update_profile(&upd_params)?;
+                if upd_params.label.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || upd_params.description.as_deref().is_some_and(|s| !s.trim().is_empty())
+                {
+                    let preset = config::AwsProfilePreset {
+                        name: upd_params.name.trim().to_string(),
+                        label: upd_params.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        region: upd_params.region.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        color: Some("amber".to_string()),
+                        description: upd_params.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                    };
+                    let _ = config::upsert_aws_profile_preset(preset);
+                }
+                Ok(res)
+            }
+            "dashboard/aws/profile/delete" => {
+                let profile = require_str(&params, "profile")?;
+                let res = aws::delete_profile(profile)?;
+                let _ = config::delete_aws_profile_preset(profile);
+                Ok(res)
+            }
             "dashboard/ssm/list" => {
                 let loaded = config::load_config()?;
                 let mut tunnels = self.tunnels.list(&loaded.config.presets.ssm_tunnels);

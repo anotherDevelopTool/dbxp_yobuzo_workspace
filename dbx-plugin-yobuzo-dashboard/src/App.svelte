@@ -20,14 +20,15 @@
     version: 1,
     settings: { awsPollIntervalSec: 60 },
     layout: { columns: 12, gap: 16, sections: [] },
-    presets: { awsProfiles: [], ssmTunnels: [], salesforce: {} },
+    presets: { awsProfiles: [], ssmTunnels: [], ssmTargets: [], ssmRemoteHosts: [], salesforce: {} },
   });
 
   let awsProfiles = $state([]);
   let selectedProfile = $state("");
   let awsLoading = $state(false);
   let verifyingMap = $state({});
-  let monitorSession = $state(null);
+  let monitorSessions = $state([]);
+  let activeMonitorProfile = $state("");
 
   let ssmTunnels = $state([]);
   let ssmBusyMap = $state({});
@@ -281,6 +282,41 @@
     }
   }
 
+  async function handleAwsAddProfile(params) {
+    try {
+      await invoke("dashboard/aws/profile/add", params);
+      showToast(`已添加 AWS SSO Profile: ${params.name}`, "success");
+      await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+      return true;
+    } catch (err) {
+      showToast(`添加 Profile 失败: ${errMsg(err)}`, "error");
+      return false;
+    }
+  }
+
+  async function handleAwsUpdateProfile(params) {
+    try {
+      await invoke("dashboard/aws/profile/update", params);
+      showToast(`已更新 AWS SSO Profile: ${params.name}`, "success");
+      await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+      return true;
+    } catch (err) {
+      showToast(`更新 Profile 失败: ${errMsg(err)}`, "error");
+      return false;
+    }
+  }
+
+  async function handleAwsDeleteProfile(profile) {
+    try {
+      await invoke("dashboard/aws/profile/delete", { profile });
+      showToast(`已删除 AWS SSO Profile: ${profile}`, "success");
+      if (selectedProfile === profile) selectedProfile = "";
+      await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+    } catch (err) {
+      showToast(`删除 Profile 失败: ${errMsg(err)}`, "error");
+    }
+  }
+
   async function handleAwsVerify(profile) {
     verifyingMap = { ...verifyingMap, [profile]: true };
     try {
@@ -392,7 +428,25 @@
         showToast(`获取详情失败: ${res.error || ""}`, "error");
         return null;
       }
-      return res.org || null;
+      const org = res.org || null;
+      if (org) {
+        sfOrgs = sfOrgs.map((item) => {
+          const itemTarget = item.alias || item.username;
+          const matches =
+            itemTarget === target ||
+            item.username === org.username ||
+            (org.id && item.orgId === org.id);
+          if (!matches) return item;
+          return {
+            ...item,
+            connectedStatus: org.connectedStatus || item.connectedStatus,
+            instanceUrl: org.instanceUrl || item.instanceUrl,
+            orgId: org.id || item.orgId,
+            apiVersion: org.apiVersion || item.apiVersion,
+          };
+        });
+      }
+      return org;
     } catch (err) {
       showToast(`获取详情失败: ${errMsg(err)}`, "error");
       return null;
@@ -694,22 +748,59 @@
         await loadAwsProfiles();
         return;
       }
-      monitorSession = {
+      const nextSession = {
         profile: profile.name,
         region: profile.region || "ap-northeast-1",
         accountId: res.account || profile.ssoAccountId || "",
         roleName: profile.ssoRoleName || "",
         arn: res.arn || "",
       };
-      activePage = "aws_monitor";
-      updateHostTitle();
-      showToast("success", `已绑定 ${profile.name} (${monitorSession.region})，进入监控 Dashboard`);
+      const existingIdx = monitorSessions.findIndex((m) => m.profile === profile.name);
+      if (existingIdx >= 0) {
+        monitorSessions = monitorSessions.map((m, idx) => (idx === existingIdx ? nextSession : m));
+        activeMonitorProfile = profile.name;
+        activePage = "aws_monitor";
+        updateHostTitle();
+        showToast("info", `已切换到监控 Dashboard: ${profile.name}`);
+      } else {
+        monitorSessions = [...monitorSessions, nextSession];
+        activeMonitorProfile = profile.name;
+        activePage = "aws_monitor";
+        updateHostTitle();
+        showToast("success", `已绑定 ${profile.name} (${nextSession.region})，打开监控 Tab`);
+      }
     } catch (err) {
       showToast("error", `STS 认证校验失败: ${errMsg(err)}`);
     } finally {
       const next = { ...verifyingMap };
       delete next[profile.name];
       verifyingMap = next;
+    }
+  }
+
+  function openMonitorTab(profileName) {
+    activeMonitorProfile = profileName;
+    activePage = "aws_monitor";
+    updateHostTitle();
+  }
+
+  function closeMonitorTab(profileName, event) {
+    event?.stopPropagation?.();
+    const idx = monitorSessions.findIndex((m) => m.profile === profileName);
+    if (idx < 0) return;
+    const nextList = monitorSessions.filter((m) => m.profile !== profileName);
+    monitorSessions = nextList;
+    if (activeMonitorProfile === profileName) {
+      if (nextList.length > 0) {
+        const nextTab = nextList[Math.min(idx, nextList.length - 1)];
+        activeMonitorProfile = nextTab.profile;
+      } else {
+        activeMonitorProfile = "";
+        if (activePage === "aws_monitor") {
+          activePage = "aws";
+        }
+      }
+      updateHostTitle();
     }
   }
 
@@ -958,20 +1049,31 @@
           <span class="area-badge area-badge-ok">{ssmProxies.length}</span>
         {/if}
       </button>
-      {#if monitorSession}
-        {@const monIsProd = isProdEnv(monitorSession.profile)}
-        <button
-          type="button"
-          class="area-tab area-tab-icon"
-          class:active={activePage === "aws_monitor"}
-          onclick={() => switchPage("aws_monitor")}
-          title={`${t("navAwsMonitor")} · ${monitorSession.profile}`}
-          aria-label={t("navAwsMonitor")}
+      {#each monitorSessions as ms (ms.profile)}
+        {@const monIsProd = isProdEnv(ms.profile)}
+        {@const isMonActive = activePage === "aws_monitor" && activeMonitorProfile === ms.profile}
+        <div
+          class="area-tab area-tab-icon area-tab-monitor"
+          class:active={isMonActive}
+          onclick={() => openMonitorTab(ms.profile)}
+          onkeydown={(e) => e.key === "Enter" && openMonitorTab(ms.profile)}
+          role="button"
+          tabindex="0"
+          title={`${t("navAwsMonitor")} · ${ms.profile}`}
+          aria-label={`${t("navAwsMonitor")} ${ms.profile}`}
         >
           <ServiceBrandIcon type="aws_monitor" size={16} />
-          <span class="area-badge {monIsProd ? 'area-badge-prod' : 'area-badge-ok'}">{monitorSession.profile}</span>
-        </button>
-      {/if}
+          <span class="mon-dock-dot" class:is-prod={monIsProd}></span>
+          <span class="area-badge {monIsProd ? 'area-badge-prod' : 'area-badge-ok'}">{ms.profile}</span>
+          <button
+            type="button"
+            class="area-tab-close"
+            title={`关闭 ${ms.profile}`}
+            aria-label={`关闭 ${ms.profile}`}
+            onclick={(e) => closeMonitorTab(ms.profile, e)}
+          >×</button>
+        </div>
+      {/each}
       <button
         type="button"
         class="area-tab area-tab-icon"
@@ -1037,11 +1139,14 @@
     <div class="toast toast-{toast.type}">{toast.message}</div>
   {/if}
 
-  {#if monitorSession}
-    <div class="monitor-full-wrap" style="display: {activePage === 'aws_monitor' ? 'block' : 'none'}">
+  {#each monitorSessions as ms (ms.profile)}
+    <div
+      class="monitor-full-wrap"
+      style="display: {activePage === 'aws_monitor' && activeMonitorProfile === ms.profile ? 'block' : 'none'}"
+    >
       <AwsMonitorPage
-        session={monitorSession}
-        profileStatus={awsProfiles.find((p) => p.name === monitorSession.profile) || null}
+        session={ms}
+        profileStatus={awsProfiles.find((p) => p.name === ms.profile) || null}
         {ssmTunnels}
         {invoke}
         onBackToSso={() => switchPage("aws")}
@@ -1049,7 +1154,7 @@
         onNotify={showToast}
       />
     </div>
-  {/if}
+  {/each}
 
   {#if activePage !== "aws_monitor"}
   <main
@@ -1095,12 +1200,17 @@
               onLogout={handleAwsLogout}
               onVerify={handleAwsVerify}
               onOpenMonitor={handleOpenAwsMonitor}
+              onAddProfile={handleAwsAddProfile}
+              onUpdateProfile={handleAwsUpdateProfile}
+              onDeleteProfile={handleAwsDeleteProfile}
             />
           {:else if section.type === "ssm_tunnels"}
             <SsmTunnelSection
               tunnels={ssmTunnels}
               {awsProfiles}
               {selectedProfile}
+              ssmTargetOptions={config.presets?.ssmTargets || []}
+              ssmRemoteHostOptions={config.presets?.ssmRemoteHosts || []}
               busyMap={ssmBusyMap}
               proxies={ssmProxies}
               {proxyBusy}
@@ -1430,6 +1540,82 @@
     background: var(--err) !important;
     border-color: var(--err) !important;
     font-weight: 700;
+  }
+
+  .area-tab-monitor {
+    padding-right: 4px;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .floating-dock.is-vertical .area-tab-monitor {
+    width: 32px;
+    height: 28px;
+    padding: 2px;
+  }
+
+  .floating-dock.is-vertical .area-tab-monitor .area-badge {
+    display: none;
+  }
+
+  .mon-dock-dot {
+    display: none;
+  }
+
+  .floating-dock.is-vertical .mon-dock-dot {
+    display: block;
+    position: absolute;
+    bottom: 2px;
+    right: 2px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    border: 1px solid var(--panel);
+    pointer-events: none;
+  }
+
+  .floating-dock.is-vertical .mon-dock-dot.is-prod {
+    background: var(--err);
+  }
+
+  .floating-dock.is-vertical .area-tab-monitor .area-tab-close {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+    width: 13px;
+    height: 13px;
+    font-size: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .floating-dock.is-vertical .area-tab-monitor:hover .area-tab-close {
+    opacity: 1;
+  }
+
+  .area-tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .area-tab-close:hover {
+    background: rgba(239, 68, 68, 0.2);
+    color: var(--err);
   }
 
   .dashboard-grid {

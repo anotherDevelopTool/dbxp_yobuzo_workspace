@@ -7,6 +7,7 @@
     widget,
     data = null,
     loading = false,
+    autoRefreshTick = 0,
     onSetData,
     onSetLoading,
     onUpdateConfig,
@@ -19,6 +20,16 @@
   let draftConnId = $state("");
   let activeTab = $state("fullscan");
   let initialized = $state(false);
+  let lastRefreshTick = $state(0);
+
+  $effect(() => {
+    if (autoRefreshTick > 0 && autoRefreshTick !== lastRefreshTick) {
+      lastRefreshTick = autoRefreshTick;
+      if (draftConnId && !loading && hostSupported) {
+        runInspect();
+      }
+    }
+  });
 
   $effect(() => {
     if (!initialized) {

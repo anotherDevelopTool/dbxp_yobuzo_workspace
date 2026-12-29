@@ -23,7 +23,8 @@
   {:else if type === "aws_monitor"}
     <svg viewBox="0 0 24 24" width={size} height={size}>
       <rect width="24" height="24" rx="5" fill="#E7157B" />
-      <path d="M4.5 13.5h3l2.2-5.5 3.3 8.8 2.2-5 1.5 1.7h2.8" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M4.5 13.5h3l2.2-5.5 3.3 8.8 2.2-5 1.5 1.7h2.8" fill="none" stroke="rgba(255,255,255,0.32)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+      <path class="monitor-pulse-line" d="M4.5 13.5h3l2.2-5.5 3.3 8.8 2.2-5 1.5 1.7h2.8" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
     </svg>
   {:else if type === "ssm"}
     <svg viewBox="0 0 24 24" width={size} height={size}>
@@ -73,5 +74,15 @@
   }
   .brand-icon svg {
     display: block;
+  }
+  .monitor-pulse-line {
+    stroke-dasharray: 12 24;
+    stroke-dashoffset: 36;
+    animation: monitorPulseSweep 1.8s linear infinite;
+  }
+  @keyframes monitorPulseSweep {
+    to {
+      stroke-dashoffset: 0;
+    }
   }
 </style>

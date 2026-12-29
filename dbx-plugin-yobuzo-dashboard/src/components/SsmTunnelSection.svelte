@@ -6,6 +6,8 @@
     tunnels = [],
     awsProfiles = [],
     selectedProfile = "",
+    ssmTargetOptions = [],
+    ssmRemoteHostOptions = [],
     busyMap = {},
     proxies = [],
     proxyBusy = false,
@@ -135,6 +137,114 @@
     localPort: 3305,
     documentName: "AWS-StartPortForwardingSessionToRemoteHost",
   });
+  let targetCustomMode = $state(false);
+  let remoteHostCustomMode = $state(false);
+
+  let currentAccountId = $derived(
+    awsProfiles.find((p) => p.name === form.profile)?.ssoAccountId || ""
+  );
+
+  function accountIdOfProfile(profileName) {
+    return awsProfiles.find((p) => p.name === profileName)?.ssoAccountId || "";
+  }
+
+  function matchesCurrentAwsAccount(optAccountId, optProfile) {
+    const acc = String(optAccountId || "").trim();
+    const prof = String(optProfile || "").trim();
+    if (acc && currentAccountId && acc !== currentAccountId) return false;
+    if (acc && !currentAccountId) {
+      // If current profile has no resolved accountId yet, fall back to profile check if present
+      if (prof && form.profile && prof !== form.profile) return false;
+    }
+    if (!acc && prof && form.profile && prof !== form.profile) return false;
+    return true;
+  }
+
+  let mergedTargetOptions = $derived.by(() => {
+    const map = new Map();
+    for (const opt of ssmTargetOptions || []) {
+      const val = String(opt?.value || "").trim();
+      if (!val) continue;
+      if (!matchesCurrentAwsAccount(opt.accountId, opt.profile)) continue;
+      map.set(val, {
+        value: val,
+        label: opt.label ? `${opt.label} (${val})` : val,
+        region: opt.region || "",
+      });
+    }
+    for (const tn of tunnels || []) {
+      const val = String(tn?.target || "").trim();
+      if (!val || map.has(val)) continue;
+      const tnAcc = accountIdOfProfile(tn.profile);
+      if (!matchesCurrentAwsAccount(tnAcc, tn.profile)) continue;
+      map.set(val, {
+        value: val,
+        label: tn.label ? `${tn.label} (${val})` : val,
+        region: tn.region || "",
+      });
+    }
+    return [...map.values()];
+  });
+
+  let mergedRemoteHostOptions = $derived.by(() => {
+    const map = new Map();
+    for (const opt of ssmRemoteHostOptions || []) {
+      const val = String(opt?.value || "").trim();
+      if (!val) continue;
+      if (!matchesCurrentAwsAccount(opt.accountId, opt.profile)) continue;
+      map.set(val, {
+        value: val,
+        label: opt.label ? `${opt.label} (${val})` : val,
+        port: opt.port || 0,
+      });
+    }
+    for (const tn of tunnels || []) {
+      const val = String(tn?.remoteHost || "").trim();
+      if (!val || val === "127.0.0.1" || val === "localhost" || map.has(val)) continue;
+      const tnAcc = accountIdOfProfile(tn.profile);
+      if (!matchesCurrentAwsAccount(tnAcc, tn.profile)) continue;
+      map.set(val, {
+        value: val,
+        label: tn.label ? `${tn.label} (${val})` : val,
+        port: tn.remotePort || 0,
+      });
+    }
+    return [...map.values()];
+  });
+
+  function isTargetInOptions(val) {
+    return mergedTargetOptions.some((o) => o.value === val);
+  }
+
+  function isRemoteHostInOptions(val) {
+    return mergedRemoteHostOptions.some((o) => o.value === val);
+  }
+
+  function handleTargetSelect(e) {
+    const v = e.currentTarget.value;
+    if (v === "__custom__") {
+      targetCustomMode = true;
+      form.target = "";
+      return;
+    }
+    targetCustomMode = false;
+    form.target = v;
+    const matched = mergedTargetOptions.find((o) => o.value === v);
+    if (matched?.region) form.region = matched.region;
+  }
+
+  function handleRemoteHostSelect(e) {
+    const v = e.currentTarget.value;
+    if (v === "__custom__") {
+      remoteHostCustomMode = true;
+      form.remoteHost = "";
+      return;
+    }
+    remoteHostCustomMode = false;
+    form.remoteHost = v;
+    const matched = mergedRemoteHostOptions.find((o) => o.value === v);
+    if (matched?.port) form.remotePort = matched.port;
+  }
 
   function isLocalDoc(doc) {
     return doc === "AWS-StartPortForwardingSession";
@@ -377,74 +487,245 @@
   {#if formOpen}
     {@const formProfile = findProfile(form.profile)}
     {@const formBlocked = isSsoBlocked(formProfile)}
-    <form class="param-form" onsubmit={submitStart}>
-      <div class="form-grid">
-        <label class="field">
-          <span>标识 ID</span>
-          <input class="input" bind:value={form.id} required />
-        </label>
-        <label class="field">
-          <span>显示名称</span>
-          <input class="input" bind:value={form.label} required />
-        </label>
-        <label class="field">
-          <span>AWS Profile</span>
-          <input
-            class="input"
-            list="aws-profile-options"
-            bind:value={form.profile}
-            required
-          />
-          <datalist id="aws-profile-options">
-            {#each awsProfiles as p}
-              <option value={p.name}>{p.label}</option>
-            {/each}
-          </datalist>
-        </label>
-        <label class="field">
-          <span>Region</span>
-          <input class="input" bind:value={form.region} required />
-        </label>
-        <label class="field">
-          <span>Target 实例 ID</span>
-          <input class="input" bind:value={form.target} placeholder="i-..." required />
-        </label>
-        <label class="field field-wide">
-          <span>SSM Document (转发模式)</span>
-          <select class="input" bind:value={form.documentName}>
-            <option value="AWS-StartPortForwardingSessionToRemoteHost">
-              AWS-StartPortForwardingSessionToRemoteHost (RDS / 远端主机)
-            </option>
-            <option value="AWS-StartPortForwardingSession">
-              AWS-StartPortForwardingSession (EC2 本机端口，如 JVM :9010)
-            </option>
-          </select>
-        </label>
-        {#if !isLocalDoc(form.documentName)}
-          <label class="field field-wide">
-            <span>Remote Host (RDS Endpoint)</span>
-            <input class="input" bind:value={form.remoteHost} required />
-          </label>
-        {/if}
-        <label class="field">
-          <span>Remote Port</span>
-          <input class="input" type="number" min="1" max="65535" bind:value={form.remotePort} required />
-        </label>
-        <label class="field">
-          <span>Local Port</span>
-          <input class="input" type="number" min="1" max="65535" bind:value={form.localPort} required />
-        </label>
+    {@const formIsProd = isProdEnv(form.profile, form.label, form.remoteHost)}
+    {@const formIsLocal = isLocalDoc(form.documentName)}
+    <form class="ssm-def-form" class:is-prod={formIsProd} onsubmit={submitStart}>
+      <!-- Form Header with Live Route Preview -->
+      <div class="ssm-def-head">
+        <div class="ssm-def-title-row">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 17l6-6-6-6" />
+            <path d="M12 19h8" />
+          </svg>
+          <strong>转发规则定义</strong>
+          {#if formIsProd}
+            <span class="badge-prod">PROD</span>
+          {/if}
+          {#if currentAccountId}
+            <span class="ssm-acc-pill">Account {currentAccountId}</span>
+          {/if}
+        </div>
+        <div class="ssm-route-preview">
+          <span class="route-node is-local">127.0.0.1:{form.localPort || "?"}</span>
+          <span class="route-arrow">→</span>
+          <span class="route-node is-ec2" title={form.target || ""}>{form.target || "EC2 Target"}</span>
+          {#if !formIsLocal}
+            <span class="route-arrow">→</span>
+            <span class="route-node is-remote" title={form.remoteHost || ""}>{(form.remoteHost || "Remote Host").split(".")[0]}:{form.remotePort || "?"}</span>
+          {:else}
+            <span class="route-node is-remote">:{form.remotePort || "?"}</span>
+          {/if}
+        </div>
       </div>
-      <div class="form-actions">
+
+      <!-- Group 1: Identity & Auth -->
+      <div class="ssm-def-group is-auth">
+        <div class="ssm-group-label">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="15" r="4" />
+            <path d="M10.85 12.15 19 4" />
+            <path d="m18 5 2 2" />
+          </svg>
+          <span>基础信息与 AWS 认证</span>
+        </div>
+        <div class="form-grid">
+          <label class="field">
+            <span>标识 ID</span>
+            <input class="input" bind:value={form.id} required placeholder="staging-rds01" />
+          </label>
+          <label class="field">
+            <span>显示名称</span>
+            <input class="input" bind:value={form.label} required placeholder="Staging RDS01 (MySQL)" />
+          </label>
+          <label class="field">
+            <span>AWS Profile</span>
+            <input
+              class="input"
+              list="aws-profile-options"
+              bind:value={form.profile}
+              required
+            />
+            <datalist id="aws-profile-options">
+              {#each awsProfiles as p}
+                <option value={p.name}>{p.label}</option>
+              {/each}
+            </datalist>
+          </label>
+          <label class="field">
+            <span>Region</span>
+            <input class="input" bind:value={form.region} required placeholder="ap-northeast-1" />
+          </label>
+        </div>
+      </div>
+
+      <!-- Group 2: Forwarding Mode (Segmented Cards) -->
+      <div class="ssm-def-group is-mode">
+        <div class="ssm-group-label">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="16 3 21 3 21 8" />
+            <line x1="4" y1="20" x2="21" y2="3" />
+            <polyline points="21 16 21 21 16 21" />
+            <line x1="15" y1="15" x2="21" y2="21" />
+          </svg>
+          <span>转发模式 (SSM Document)</span>
+        </div>
+        <div class="ssm-mode-cards">
+          <button
+            type="button"
+            class="ssm-mode-card"
+            class:is-active={!formIsLocal}
+            onclick={() => (form.documentName = "AWS-StartPortForwardingSessionToRemoteHost")}
+          >
+            <span class="mode-ico is-remote-ico">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="9" ry="3" />
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+              </svg>
+            </span>
+            <span class="mode-text">
+              <strong>远端主机 (RDS / OpenSearch / 内网)</strong>
+              <small>AWS-StartPortForwardingSessionToRemoteHost</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            class="ssm-mode-card"
+            class:is-active={formIsLocal}
+            onclick={() => (form.documentName = "AWS-StartPortForwardingSession")}
+          >
+            <span class="mode-ico is-ec2-ico">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="8" rx="2" />
+                <rect x="2" y="13" width="20" height="8" rx="2" />
+                <line x1="6" y1="7" x2="6.01" y2="7" />
+                <line x1="6" y1="17" x2="6.01" y2="17" />
+              </svg>
+            </span>
+            <span class="mode-text">
+              <strong>EC2 本机端口 (JVM / 监控端口)</strong>
+              <small>AWS-StartPortForwardingSession</small>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Group 3: Target, Host & Ports -->
+      <div class="ssm-def-group is-target">
+        <div class="ssm-group-label">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+            <path d="M10 6.5h4a2 2 0 0 1 2 2V14" />
+          </svg>
+          <span>目标实例与端口映射</span>
+        </div>
+        <div class="form-grid">
+          <label class="field field-wide">
+            <span class="field-icon-label">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#f59e0b" stroke-width="2.2" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+              </svg>
+              Target 实例 ID (EC2)
+            </span>
+            {#if targetCustomMode || (form.target && !isTargetInOptions(form.target) && mergedTargetOptions.length > 0)}
+              <div class="ssm-input-row">
+                <input class="input" bind:value={form.target} placeholder="i-..." required />
+                {#if mergedTargetOptions.length > 0}
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    onclick={() => (targetCustomMode = false)}
+                    title="返回下拉选择"
+                  >▾</button>
+                {/if}
+              </div>
+            {:else}
+              <select
+                class="input"
+                value={form.target}
+                onchange={handleTargetSelect}
+                required
+              >
+                <option value="">-- 选择 Target 实例 ID --</option>
+                {#each mergedTargetOptions as opt (opt.value)}
+                  <option value={opt.value}>{opt.label}</option>
+                {/each}
+                <option value="__custom__">+ 手动输入其他实例 ID...</option>
+              </select>
+            {/if}
+          </label>
+
+          {#if !formIsLocal}
+            <label class="field field-wide">
+              <span class="field-icon-label">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#10b981" stroke-width="2.2" aria-hidden="true">
+                  <ellipse cx="12" cy="6" rx="8" ry="3" />
+                  <path d="M4 6v12c0 1.66 3.58 3 8 3s8-1.34 8-3V6" />
+                </svg>
+                Remote Host (RDS / OpenSearch / Endpoint)
+              </span>
+              {#if remoteHostCustomMode || (form.remoteHost && !isRemoteHostInOptions(form.remoteHost) && mergedRemoteHostOptions.length > 0)}
+                <div class="ssm-input-row">
+                  <input class="input" bind:value={form.remoteHost} placeholder="RDS / OpenSearch Endpoint..." required />
+                  {#if mergedRemoteHostOptions.length > 0}
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      onclick={() => (remoteHostCustomMode = false)}
+                      title="返回下拉选择"
+                    >▾</button>
+                  {/if}
+                </div>
+              {:else}
+                <select
+                  class="input"
+                  value={form.remoteHost}
+                  onchange={handleRemoteHostSelect}
+                  required
+                >
+                  <option value="">-- 选择 Remote Host --</option>
+                  {#each mergedRemoteHostOptions as opt (opt.value)}
+                    <option value={opt.value}>{opt.label}</option>
+                  {/each}
+                  <option value="__custom__">+ 手动输入其他 Host...</option>
+                </select>
+              {/if}
+            </label>
+          {/if}
+
+          <label class="field">
+            <span class="field-icon-label">
+              <span class="port-dot is-local-dot"></span>
+              Local Port (本机监听)
+            </span>
+            <input class="input mono-input" type="number" min="1" max="65535" bind:value={form.localPort} required />
+          </label>
+          <label class="field">
+            <span class="field-icon-label">
+              <span class="port-dot is-remote-dot"></span>
+              Remote Port (目标端口)
+            </span>
+            <input class="input mono-input" type="number" min="1" max="65535" bind:value={form.remotePort} required />
+          </label>
+        </div>
+      </div>
+
+      <div class="form-actions ssm-def-actions">
         {#if formProfile?.loggingIn}
           <span class="badge badge-warn">Profile {form.profile} 正在 SSO 认证中...</span>
         {:else if formProfile?.status === "expired"}
           <span class="badge badge-err">前置未满足：{form.profile} SSO 已过期</span>
           <button
             type="button"
-            class="btn btn-primary btn-sm"
+            class="btn btn-primary btn-sm ssm-btn-ico"
             onclick={() => onAwsLogin?.(form.profile)}
           >
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="15" r="4" />
+              <path d="M10.85 12.15 19 4" />
+              <path d="m18 5 2 2" />
+            </svg>
             先登录 {form.profile}
           </button>
         {:else if formProfile?.status === "valid"}
@@ -472,8 +753,9 @@
       {@const ssoBlocked = isSsoBlocked(awsProf)}
       {@const isSelected = selectedId === tunnel.id || expandedLogId === tunnel.id}
       {@const isProd = isProdEnv(tunnel.profile, tunnel.label, tunnel.remoteHost)}
+      {@const isLocalTunnel = tunnel.documentName === "AWS-StartPortForwardingSession"}
       <div
-        class="item-card"
+        class="item-card ssm-tunnel-card"
         class:is-active={tunnel.status === "connected"}
         class:is-starting={tunnel.status === "starting"}
         class:is-selected={isSelected}
@@ -481,6 +763,30 @@
         onclick={() => (selectedId = tunnel.id)}
         role="presentation"
       >
+        <div
+          class="ssm-card-ico"
+          class:is-local-ico={isLocalTunnel}
+          class:is-remote-ico={!isLocalTunnel}
+          class:is-connected={tunnel.status === "connected"}
+          class:is-prod={isProd}
+          title={isLocalTunnel ? "EC2 Local Port" : "Remote Host (RDS / OpenSearch)"}
+        >
+          {#if isLocalTunnel}
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="8" rx="2" />
+              <rect x="2" y="13" width="20" height="8" rx="2" />
+              <line x1="6" y1="7" x2="6.01" y2="7" />
+              <line x1="6" y1="17" x2="6.01" y2="17" />
+            </svg>
+          {:else}
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+            </svg>
+          {/if}
+        </div>
+
         <div class="item-main">
           <div class="item-title-row">
             {#if isProd}
@@ -488,7 +794,7 @@
             {/if}
             <span class="item-title">{tunnel.label}</span>
             {#if tunnel.status === "connected"}
-              <span class="badge badge-ok">已连接 · 127.0.0.1:{tunnel.localPort}</span>
+              <span class="badge badge-ok">已连接 · :{tunnel.localPort}</span>
             {:else if tunnel.status === "starting"}
               <span class="badge badge-warn">连接中...</span>
             {:else if tunnel.status === "error"}
@@ -496,31 +802,35 @@
             {:else}
               <span class="badge badge-muted">未启动</span>
             {/if}
-            <code class="tag tag-mono">{tunnel.profile}</code>
+            <code class="tag tag-mono ssm-prof-chip">{tunnel.profile}</code>
             {#if awsProf?.loggingIn}
               <span class="badge badge-warn">SSO 认证中...</span>
             {:else if awsProf?.status === "valid"}
-              <span class="badge badge-ok">SSO 就绪</span>
+              <span class="badge badge-ok">SSO ✓</span>
             {:else if awsProf?.status === "expired"}
-              <span class="badge badge-err">SSO 已过期（需先登录）</span>
+              <span class="badge badge-err">SSO 过期</span>
             {/if}
             <span class="tag">{tunnel.region}</span>
-            {#if tunnel.documentName === "AWS-StartPortForwardingSession"}
-              <span class="tag">EC2 Local</span>
-            {/if}
           </div>
 
-          <div class="item-sub mono-sub">
-            {#if tunnel.isVirtualDefault && (!tunnel.target || (tunnel.documentName !== "AWS-StartPortForwardingSession" && !tunnel.remoteHost))}
-              尚未在 YAML 中配置 Target / Remote Host，请点击编辑填写后启动或保存到 YAML 预设
-            {:else if tunnel.documentName === "AWS-StartPortForwardingSession"}
-              127.0.0.1:{tunnel.localPort} → localhost:{tunnel.remotePort}
-              <span class="sep">·</span>
-              target: {tunnel.target}
+          <div class="ssm-card-route">
+            {#if tunnel.isVirtualDefault && (!tunnel.target || (!isLocalTunnel && !tunnel.remoteHost))}
+              <span class="item-sub">尚未在 YAML 中配置 Target / Remote Host，请点击编辑填写后启动或保存到 YAML 预设</span>
             {:else}
-              127.0.0.1:{tunnel.localPort} → {tunnel.remoteHost}:{tunnel.remotePort}
-              <span class="sep">·</span>
-              target: {tunnel.target}
+              <span class="route-node is-local">127.0.0.1:{tunnel.localPort}</span>
+              <span class="route-arrow">→</span>
+              {#if tunnel.target}
+                <span class="route-node is-ec2" title={`Target: ${tunnel.target}`}>{tunnel.target}</span>
+              {/if}
+              {#if isLocalTunnel}
+                <span class="route-arrow">→</span>
+                <span class="route-node is-remote">localhost:{tunnel.remotePort}</span>
+              {:else if tunnel.remoteHost}
+                <span class="route-arrow">→</span>
+                <span class="route-node is-remote" title={`${tunnel.remoteHost}:${tunnel.remotePort}`}>
+                  {tunnel.remoteHost.split(".")[0]}:{tunnel.remotePort}
+                </span>
+              {/if}
             {/if}
           </div>
 
@@ -551,9 +861,10 @@
                 aria-label={t("ssoLoginBtn")}
               >
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
-                  <polyline points="10 17 15 12 10 7" />
-                  <line x1="15" y1="12" x2="3" y2="12" />
+                  <circle cx="8" cy="15" r="4" />
+                  <path d="M10.85 12.15 19 4" />
+                  <path d="m18 5 2 2" />
+                  <path d="m15 8 2 2" />
                 </svg>
               </button>
             {/if}
@@ -627,6 +938,252 @@
 </div>
 
 <style>
+  .ssm-def-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  }
+  .ssm-def-form.is-prod {
+    border-color: color-mix(in srgb, var(--err) 55%, var(--border));
+    border-left: 4px solid var(--err);
+  }
+  .ssm-def-head {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ssm-def-title-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .ssm-acc-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-family: ui-monospace, monospace;
+    background: rgba(59, 130, 246, 0.14);
+    color: #3b82f6;
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    font-weight: 600;
+  }
+  .ssm-route-preview {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+  }
+  .route-node {
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .route-node.is-local {
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(59, 130, 246, 0.4);
+    color: #3b82f6;
+    font-weight: 600;
+  }
+  .route-node.is-ec2 {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #d97706;
+    font-weight: 600;
+  }
+  .route-node.is-remote {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: #059669;
+    font-weight: 600;
+  }
+  .route-arrow {
+    color: var(--muted);
+    font-weight: 700;
+  }
+  .ssm-def-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border);
+  }
+  .ssm-def-group.is-auth {
+    border-left-color: #3b82f6;
+  }
+  .ssm-def-group.is-mode {
+    border-left-color: #8b5cf6;
+  }
+  .ssm-def-group.is-target {
+    border-left-color: #10b981;
+  }
+  .ssm-group-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .ssm-mode-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+  }
+  .ssm-mode-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .ssm-mode-card:hover {
+    border-color: var(--accent);
+  }
+  .ssm-mode-card.is-active {
+    border-color: #8b5cf6;
+    background: rgba(139, 92, 246, 0.12);
+    box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.35);
+  }
+  .mode-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    flex-shrink: 0;
+  }
+  .mode-ico.is-remote-ico {
+    background: rgba(16, 185, 129, 0.16);
+    color: #059669;
+  }
+  .mode-ico.is-ec2-ico {
+    background: rgba(245, 158, 11, 0.16);
+    color: #d97706;
+  }
+  .mode-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+  }
+  .mode-text strong {
+    font-size: 12px;
+    color: var(--text);
+  }
+  .mode-text small {
+    font-size: 10px;
+    font-family: ui-monospace, monospace;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .field-icon-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .ssm-input-row {
+    display: flex;
+    gap: 4px;
+  }
+  .port-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .port-dot.is-local-dot {
+    background: #3b82f6;
+  }
+  .port-dot.is-remote-dot {
+    background: #10b981;
+  }
+  .mono-input {
+    font-family: ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .ssm-def-actions {
+    padding-top: 4px;
+  }
+  .ssm-btn-ico {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .ssm-tunnel-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .ssm-card-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    flex-shrink: 0;
+    margin-top: 1px;
+    border: 1px solid var(--border);
+  }
+  .ssm-card-ico.is-remote-ico {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: #059669;
+  }
+  .ssm-card-ico.is-local-ico {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.4);
+    color: #d97706;
+  }
+  .ssm-card-ico.is-prod {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #ef4444;
+  }
+  .ssm-card-ico.is-connected {
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25);
+  }
+  .ssm-prof-chip {
+    background: rgba(59, 130, 246, 0.12);
+    border-color: rgba(59, 130, 246, 0.35);
+    color: #3b82f6;
+  }
+  .ssm-card-route {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-top: 5px;
+    font-family: ui-monospace, monospace;
+    font-size: 11px;
+  }
   .ssm-actions {
     display: inline-flex;
     align-items: center;
