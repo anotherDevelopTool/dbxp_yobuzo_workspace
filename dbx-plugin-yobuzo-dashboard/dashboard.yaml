@@ -30,7 +30,7 @@ layout:
 presets:
   awsProfiles:
   - name: new-staging
-    label: Staging (ap-northeast-1)
+    label: staging
     region: ap-northeast-1
     color: amber
     description: Yobuzo Staging 环境 SSO Profile
@@ -100,25 +100,25 @@ monitorBoards:
     region: ap-northeast-1
     hours: 24
     widgets:
-    - id: ecs-mem-my6y7bjv-f5vl
+    - id: ecs-mem-my71s1xa-9cz7
       kind: cloudwatch_metric
-      title: ECS · server-service-prod-1 · MemoryUtilization
-      subtitle: ecs-cluster-prod-1c/server-service-prod-1
-      colSpan: 6
+      title: ECS · admin-service-prod-1 · MemoryUtilization
+      subtitle: ecs-cluster-prod-1a/admin-service-prod-1
+      colSpan: 15
       config:
         dimensions:
-          ClusterName: ecs-cluster-prod-1c
-          ServiceName: server-service-prod-1
+          ClusterName: ecs-cluster-prod-1a
+          ServiceName: admin-service-prod-1
         metricName: MemoryUtilization
         namespace: AWS/ECS
-        resourceLabel: ECS · server-service-prod-1
+        resourceLabel: ECS · admin-service-prod-1
         scale: 1
         unit: '%'
     - id: ecs-cpu-my71s1xa-oudm
       kind: cloudwatch_metric
       title: ECS · admin-service-prod-1 · CPUUtilization
       subtitle: ecs-cluster-prod-1a/admin-service-prod-1
-      colSpan: 6
+      colSpan: 15
       config:
         dimensions:
           ClusterName: ecs-cluster-prod-1a
@@ -128,18 +128,18 @@ monitorBoards:
         resourceLabel: ECS · admin-service-prod-1
         scale: 1
         unit: '%'
-    - id: ecs-mem-my71s1xa-9cz7
+    - id: ecs-mem-my6y7bjv-f5vl
       kind: cloudwatch_metric
-      title: ECS · admin-service-prod-1 · MemoryUtilization
-      subtitle: ecs-cluster-prod-1a/admin-service-prod-1
-      colSpan: 6
+      title: ECS · server-service-prod-1 · MemoryUtilization
+      subtitle: ecs-cluster-prod-1c/server-service-prod-1
+      colSpan: 20
       config:
         dimensions:
-          ClusterName: ecs-cluster-prod-1a
-          ServiceName: admin-service-prod-1
+          ClusterName: ecs-cluster-prod-1c
+          ServiceName: server-service-prod-1
         metricName: MemoryUtilization
         namespace: AWS/ECS
-        resourceLabel: ECS · admin-service-prod-1
+        resourceLabel: ECS · server-service-prod-1
         scale: 1
         unit: '%'
   new-staging:

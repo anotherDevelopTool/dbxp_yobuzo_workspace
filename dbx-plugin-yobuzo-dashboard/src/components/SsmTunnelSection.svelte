@@ -489,7 +489,7 @@
     {@const formBlocked = isSsoBlocked(formProfile)}
     {@const formIsProd = isProdEnv(form.profile, form.label, form.remoteHost)}
     {@const formIsLocal = isLocalDoc(form.documentName)}
-    <form class="ssm-def-form" class:is-prod={formIsProd} onsubmit={submitStart}>
+    <div class="ssm-def-form" class:is-prod={formIsProd} role="region" aria-label="转发规则定义">
       <!-- Form Header with Live Route Preview -->
       <div class="ssm-def-head">
         <div class="ssm-def-title-row">
@@ -732,9 +732,10 @@
           <span class="badge badge-ok">前置已就绪：{form.profile} SSO 有效</span>
         {/if}
         <button
-          type="submit"
+          type="button"
           class="btn btn-primary btn-sm"
           disabled={formBlocked}
+          onclick={submitStart}
           title={formBlocked ? `请先完成 ${form.profile} 的 AWS SSO 登录` : ""}
         >
           按此参数启动转发
@@ -743,7 +744,7 @@
           保存到 YAML 预设
         </button>
       </div>
-    </form>
+    </div>
   {/if}
 
   <div class="list-stack">

@@ -183,17 +183,17 @@ impl PluginHandler for DashboardPlugin {
                 let add_params: aws::AddAwsProfileParams = serde_json::from_value(params)
                     .map_err(|err| PluginError::new(-32602, format!("Profile 参数无效: {err}")))?;
                 let res = aws::add_profile(&add_params)?;
-                if add_params.label.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || add_params.description.as_deref().is_some_and(|s| !s.trim().is_empty())
-                {
+                let label = add_params.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+                let description = add_params.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+                if label.is_some() || description.is_some() {
                     let preset = config::AwsProfilePreset {
                         name: add_params.name.trim().to_string(),
-                        label: add_params.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        label,
                         region: add_params.region.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
                         color: Some("amber".to_string()),
-                        description: add_params.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        description,
                     };
-                    let _ = config::upsert_aws_profile_preset(preset);
+                    config::upsert_aws_profile_preset(preset)?;
                 }
                 Ok(res)
             }
@@ -201,17 +201,35 @@ impl PluginHandler for DashboardPlugin {
                 let upd_params: aws::AddAwsProfileParams = serde_json::from_value(params)
                     .map_err(|err| PluginError::new(-32602, format!("Profile 参数无效: {err}")))?;
                 let res = aws::update_profile(&upd_params)?;
-                if upd_params.label.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || upd_params.description.as_deref().is_some_and(|s| !s.trim().is_empty())
-                {
+                let profile_name = upd_params.name.trim();
+                let label = upd_params.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+                let description = upd_params.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+                let region = upd_params.region.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string);
+
+                let loaded = config::load_config()?;
+                let existing = loaded
+                    .config
+                    .presets
+                    .aws_profiles
+                    .iter()
+                    .find(|p| p.name == profile_name)
+                    .cloned();
+
+                if label.is_none() && description.is_none() {
+                    if existing.is_some() {
+                        config::delete_aws_profile_preset(profile_name)?;
+                    }
+                } else {
                     let preset = config::AwsProfilePreset {
-                        name: upd_params.name.trim().to_string(),
-                        label: upd_params.label.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
-                        region: upd_params.region.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
-                        color: Some("amber".to_string()),
-                        description: upd_params.description.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ToString::to_string),
+                        name: profile_name.to_string(),
+                        label,
+                        region,
+                        color: existing
+                            .and_then(|p| p.color)
+                            .or_else(|| Some("amber".to_string())),
+                        description,
                     };
-                    let _ = config::upsert_aws_profile_preset(preset);
+                    config::upsert_aws_profile_preset(preset)?;
                 }
                 Ok(res)
             }

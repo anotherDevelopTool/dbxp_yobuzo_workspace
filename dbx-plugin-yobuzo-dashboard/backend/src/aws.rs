@@ -24,6 +24,7 @@ pub struct AwsProfileStatus {
     pub is_preset: bool,
     pub sso_session: Option<String>,
     pub sso_start_url: Option<String>,
+    pub sso_region: Option<String>,
     pub sso_account_id: Option<String>,
     pub sso_role_name: Option<String>,
     /// "valid" | "expired" | "unknown"
@@ -40,6 +41,7 @@ pub struct AwsProfileStatus {
 struct ParsedAwsProfile {
     region: Option<String>,
     sso_start_url: Option<String>,
+    sso_region: Option<String>,
     sso_session: Option<String>,
     sso_account_id: Option<String>,
     sso_role_name: Option<String>,
@@ -173,6 +175,7 @@ impl AwsLoginManager {
                     is_preset: false,
                     sso_session: info.sso_session.clone(),
                     sso_start_url: info.sso_start_url.clone(),
+                    sso_region: info.sso_region.clone(),
                     sso_account_id: info.sso_account_id.clone(),
                     sso_role_name: info.sso_role_name.clone(),
                     status,
@@ -192,7 +195,7 @@ impl AwsLoginManager {
                 if let Some(label) = &preset.label {
                     entry.label = label.clone();
                 }
-                if preset.region.is_some() {
+                if entry.region.is_none() && preset.region.is_some() {
                     entry.region = preset.region.clone();
                 }
                 if let Some(color) = &preset.color {
@@ -218,6 +221,7 @@ impl AwsLoginManager {
                         is_preset: true,
                         sso_session: None,
                         sso_start_url: None,
+                        sso_region: None,
                         sso_account_id: None,
                         sso_role_name: None,
                         status: "unknown".to_string(),
@@ -578,6 +582,7 @@ fn parse_aws_config() -> HashMap<String, ParsedAwsProfile> {
                 match key {
                     "region" => entry.region = Some(val),
                     "sso_start_url" => entry.sso_start_url = Some(val),
+                    "sso_region" => entry.sso_region = Some(val),
                     "sso_session" => entry.sso_session = Some(val),
                     "sso_account_id" => entry.sso_account_id = Some(val),
                     "sso_role_name" => entry.sso_role_name = Some(val),
@@ -600,10 +605,13 @@ fn parse_aws_config() -> HashMap<String, ParsedAwsProfile> {
 
     // Resolve sso_session references
     for profile in profiles.values_mut() {
-        if profile.sso_start_url.is_none() {
-            if let Some(sess) = &profile.sso_session {
-                if let Some((start_url, _)) = sso_sessions.get(sess) {
+        if let Some(sess) = &profile.sso_session {
+            if let Some((start_url, sso_region)) = sso_sessions.get(sess) {
+                if profile.sso_start_url.is_none() {
                     profile.sso_start_url = start_url.clone();
+                }
+                if profile.sso_region.is_none() {
+                    profile.sso_region = sso_region.clone();
                 }
             }
         }
@@ -976,10 +984,14 @@ pub fn update_profile(params: &AddAwsProfileParams) -> Result<Value, PluginError
     fs::write(&config_path, next)
         .map_err(|e| PluginError::new(-32000, format!("更新 ~/.aws/config 失败: {e}")))?;
 
+    let session_updated = !has_session || !shared_by_other;
+
     Ok(json!({
         "updated": true,
         "name": name,
         "ssoSession": session_name,
+        "sessionShared": shared_by_other,
+        "sessionUpdated": session_updated,
         "region": cli_region,
         "accountId": account_id,
         "roleName": role_name,

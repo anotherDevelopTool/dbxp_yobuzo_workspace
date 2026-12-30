@@ -162,6 +162,14 @@
   });
   let dragOverCanvas = $state(false);
   let draggingWidgetId = $state("");
+  let dragOverWidgetId = $state("");
+  let dragOverSide = $state(""); // "before" | "after" | ""
+  let dragActive = $state(false);
+  let dragGhostX = $state(0);
+  let dragGhostY = $state(0);
+  let dragGhostTitle = $state("");
+  let dragStartX = 0;
+  let dragStartY = 0;
   let authExpiredMsg = $state("");
   let loadedSessionKey = $state("");
 
@@ -225,6 +233,7 @@
   onDestroy(() => {
     window.removeEventListener("pointermove", onCatalogResizeMove);
     window.removeEventListener("pointerup", onCatalogResizeUp);
+    cleanupWidgetDragListeners();
   });
 
   // Per-widget live data & loading state
@@ -963,32 +972,107 @@
     }
   }
 
-  function handleWidgetDragStart(id, event) {
-    draggingWidgetId = id;
-    event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("text/plain", id);
+  function cleanupWidgetDragListeners() {
+    window.removeEventListener("pointermove", onWidgetDragMove);
+    window.removeEventListener("pointerup", onWidgetDragUp);
+    window.removeEventListener("pointercancel", cancelWidgetDrag);
+    window.removeEventListener("keydown", onWidgetDragKeydown);
   }
 
-  function handleWidgetDrop(targetId, event) {
-    event.preventDefault();
-    const rawNew = event.dataTransfer.getData("application/x-yobuzo-widget");
-    if (rawNew) {
-      dragOverCanvas = false;
-      try {
-        addFromPayload(JSON.parse(rawNew));
-      } catch {}
-      return;
-    }
-    if (!draggingWidgetId || draggingWidgetId === targetId) return;
-    const fromIdx = widgets.findIndex((w) => w.id === draggingWidgetId);
-    const toIdx = widgets.findIndex((w) => w.id === targetId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const copy = [...widgets];
-    const [moved] = copy.splice(fromIdx, 1);
-    copy.splice(toIdx, 0, moved);
-    widgets = copy;
+  function resetWidgetDragState() {
     draggingWidgetId = "";
-    saveBoard(true);
+    dragOverWidgetId = "";
+    dragOverSide = "";
+    dragActive = false;
+    dragGhostTitle = "";
+  }
+
+  function cancelWidgetDrag() {
+    cleanupWidgetDragListeners();
+    resetWidgetDragState();
+  }
+
+  function onWidgetDragKeydown(event) {
+    if (event.key === "Escape") {
+      cancelWidgetDrag();
+    }
+  }
+
+  function handleWidgetHandlePointerDown(widget, event) {
+    if (event.button !== 0 || resizingWidgetId) return;
+    const handle = event.target?.closest?.(".mon-drag-handle");
+    if (!handle) return;
+    event.preventDefault();
+    event.stopPropagation();
+    draggingWidgetId = widget.id;
+    dragGhostTitle = widget.title || widget.kind;
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+    dragGhostX = event.clientX;
+    dragGhostY = event.clientY;
+    dragActive = false;
+    dragOverWidgetId = "";
+    dragOverSide = "";
+    window.addEventListener("pointermove", onWidgetDragMove);
+    window.addEventListener("pointerup", onWidgetDragUp);
+    window.addEventListener("pointercancel", cancelWidgetDrag);
+    window.addEventListener("keydown", onWidgetDragKeydown);
+  }
+
+  function onWidgetDragMove(event) {
+    if (!draggingWidgetId) return;
+    const dist = Math.hypot(event.clientX - dragStartX, event.clientY - dragStartY);
+    if (!dragActive && dist < 4) return;
+    dragActive = true;
+    dragGhostX = event.clientX;
+    dragGhostY = event.clientY;
+
+    if (!gridEl) return;
+    const cells = gridEl.querySelectorAll(".mon-cell[data-widget-id]");
+    let hitId = "";
+    let hitSide = "";
+    for (const cell of cells) {
+      const rect = cell.getBoundingClientRect();
+      if (
+        event.clientX >= rect.left &&
+        event.clientX <= rect.right &&
+        event.clientY >= rect.top &&
+        event.clientY <= rect.bottom
+      ) {
+        const id = cell.getAttribute("data-widget-id") || "";
+        if (id && id !== draggingWidgetId) {
+          hitId = id;
+          hitSide = event.clientX < rect.left + rect.width / 2 ? "before" : "after";
+        }
+        break;
+      }
+    }
+    dragOverWidgetId = hitId;
+    dragOverSide = hitSide;
+  }
+
+  function onWidgetDragUp() {
+    cleanupWidgetDragListeners();
+    if (
+      dragActive &&
+      draggingWidgetId &&
+      dragOverWidgetId &&
+      draggingWidgetId !== dragOverWidgetId
+    ) {
+      const fromIdx = widgets.findIndex((w) => w.id === draggingWidgetId);
+      if (fromIdx >= 0) {
+        const copy = [...widgets];
+        const [moved] = copy.splice(fromIdx, 1);
+        let insertIdx = copy.findIndex((w) => w.id === dragOverWidgetId);
+        if (insertIdx >= 0) {
+          if (dragOverSide === "after") insertIdx += 1;
+          copy.splice(insertIdx, 0, moved);
+          widgets = copy;
+          saveBoard(true);
+        }
+      }
+    }
+    resetWidgetDragState();
   }
 
   function updateWidget(updated) {
@@ -1038,7 +1122,7 @@
   });
 </script>
 
-<div class="mon-page" class:is-prod-page={isProdSession}>
+<div class="mon-page" class:is-prod-page={isProdSession} class:is-reordering={dragActive}>
   <!-- Auth Context & Global Toolbar -->
   <div class="mon-topbar">
     <div class="mon-auth-bar">
@@ -1313,14 +1397,15 @@
             {@const cellSpan = normalizeSpan(w.colSpan)}
             <div
               class="mon-cell"
+              data-widget-id={w.id}
               class:is-third={cellSpan <= 20}
               class:is-compact={cellSpan <= 15}
               class:is-resizing={resizingWidgetId === w.id}
+              class:is-dragging={dragActive && draggingWidgetId === w.id}
+              class:is-drop-before={dragActive && dragOverWidgetId === w.id && dragOverSide === "before"}
+              class:is-drop-after={dragActive && dragOverWidgetId === w.id && dragOverSide === "after"}
               style="--col-span: {cellSpan};"
-              draggable={resizingWidgetId !== w.id}
-              ondragstart={(e) => handleWidgetDragStart(w.id, e)}
-              ondragover={(e) => e.preventDefault()}
-              ondrop={(e) => handleWidgetDrop(w.id, e)}
+              onpointerdown={(e) => handleWidgetHandlePointerDown(w, e)}
               role="listitem"
             >
               {#if w.kind === "cloudwatch_metric"}
@@ -1428,6 +1513,16 @@
       {/if}
     </div>
   </div>
+
+  {#if dragActive && draggingWidgetId}
+    <div
+      class="mon-drag-ghost"
+      style="left: {dragGhostX + 14}px; top: {dragGhostY + 12}px;"
+    >
+      <span class="mon-drag-ghost-ico">⋮⋮</span>
+      <span class="mon-drag-ghost-title">{dragGhostTitle}</span>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1771,6 +1866,84 @@
     z-index: 20;
     outline: 2px solid var(--accent);
     border-radius: 10px;
+  }
+  .mon-page.is-reordering,
+  .mon-page.is-reordering * {
+    user-select: none !important;
+    cursor: grabbing !important;
+  }
+  .mon-cell :global(.mon-drag-handle) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2px 4px;
+    border-radius: 5px;
+    cursor: grab;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .mon-cell :global(.mon-drag-handle:hover) {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent) !important;
+  }
+  .mon-cell.is-dragging {
+    opacity: 0.38;
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+    border-radius: 10px;
+    transform: scale(0.985);
+    transition: opacity 0.12s ease, transform 0.12s ease;
+  }
+  .mon-cell.is-drop-before,
+  .mon-cell.is-drop-after {
+    outline: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    border-radius: 10px;
+  }
+  .mon-cell.is-drop-before::before,
+  .mon-cell.is-drop-after::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent),
+      0 0 12px color-mix(in srgb, var(--accent) 65%, transparent);
+    z-index: 30;
+    pointer-events: none;
+  }
+  .mon-cell.is-drop-before::before {
+    left: -7px;
+  }
+  .mon-cell.is-drop-after::after {
+    right: -7px;
+  }
+  .mon-drag-ghost {
+    position: fixed;
+    z-index: 9999;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 300px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--panel-strong, var(--panel));
+    border: 1.5px solid var(--accent);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  .mon-drag-ghost-ico {
+    color: var(--accent);
+    font-size: 13px;
+    line-height: 1;
+  }
+  .mon-drag-ghost-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .mon-cell.is-compact :global(.mon-widget) {
     padding: 8px;

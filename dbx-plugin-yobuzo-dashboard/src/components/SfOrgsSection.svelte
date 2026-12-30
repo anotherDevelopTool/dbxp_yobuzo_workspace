@@ -375,7 +375,7 @@
   {/if}
 
   {#if loginModalOpen}
-    <form class="param-form" onsubmit={submitNewLogin}>
+    <div class="param-form" role="region" aria-label="Salesforce OAuth 登录">
       <div class="toolbar-left">
         <span class="muted-text">快捷环境:</span>
         {#each loginUrlPresets as preset}
@@ -416,13 +416,13 @@
           </label>
         </div>
         <div class="form-actions">
-          <button type="submit" class="btn btn-primary btn-sm">拉起浏览器 OAuth 登录</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick={submitNewLogin}>拉起浏览器 OAuth 登录</button>
           <button type="button" class="btn btn-ghost btn-sm" onclick={() => (loginModalOpen = false)}>
             取消
           </button>
         </div>
       </div>
-    </form>
+    </div>
   {/if}
 
   {#if detailOrg}

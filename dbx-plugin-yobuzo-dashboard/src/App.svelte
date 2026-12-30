@@ -296,9 +296,16 @@
 
   async function handleAwsUpdateProfile(params) {
     try {
-      await invoke("dashboard/aws/profile/update", params);
-      showToast(`已更新 AWS SSO Profile: ${params.name}`, "success");
-      await Promise.all([loadAwsProfiles(), loadSsmTunnels()]);
+      const res = await invoke("dashboard/aws/profile/update", params);
+      if (res?.sessionShared) {
+        showToast(
+          `已更新 ${params.name}（SSO Session 为多 Profile 共享，Start URL / SSO Region 未覆盖）`,
+          "info"
+        );
+      } else {
+        showToast(`已更新 AWS SSO Profile: ${params.name}`, "success");
+      }
+      await Promise.all([loadConfig(), loadAwsProfiles(), loadSsmTunnels()]);
       return true;
     } catch (err) {
       showToast(`更新 Profile 失败: ${errMsg(err)}`, "error");

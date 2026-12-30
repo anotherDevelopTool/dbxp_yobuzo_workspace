@@ -76,7 +76,7 @@
       name: profile.name,
       label: profile.label && profile.label !== profile.name ? profile.label : "",
       ssoStartUrl: profile.ssoStartUrl || startUrlSuggestions[0] || "",
-      ssoRegion: profile.region || "ap-northeast-1",
+      ssoRegion: profile.ssoRegion || profile.region || "ap-northeast-1",
       ssoAccountId: profile.ssoAccountId || "",
       ssoRoleName: profile.ssoRoleName || "ReadOnlyAccess",
       region: profile.region || "ap-northeast-1",
@@ -86,7 +86,7 @@
   }
 
   async function submitAddProfile(e) {
-    e.preventDefault();
+    e?.preventDefault?.();
     const handler = editingProfileName ? onUpdateProfile : onAddProfile;
     if (!handler) return;
     addBusy = true;
@@ -196,7 +196,7 @@
 
   {#if addFormOpen}
     {@const formIsProd = isProdEnv(form.name, form.label, form.description)}
-    <form class="sso-def-form" class:is-prod={formIsProd} onsubmit={submitAddProfile}>
+    <div class="sso-def-form" class:is-prod={formIsProd} role="region" aria-label={editingProfileName ? "修改 AWS SSO Profile" : "新增 AWS SSO Profile"}>
       <!-- Header + Live Preview (matching SSM definition style) -->
       <div class="sso-def-head">
         <div class="sso-def-title-row">
@@ -320,11 +320,11 @@
 
       <div class="sso-add-actions">
         <button type="button" class="btn btn-ghost btn-sm" onclick={() => { addFormOpen = false; editingProfileName = ""; }}>取消</button>
-        <button type="submit" class="btn btn-primary btn-sm" disabled={addBusy}>
+        <button type="button" class="btn btn-primary btn-sm" disabled={addBusy} onclick={submitAddProfile}>
           {addBusy ? "保存中..." : editingProfileName ? "保存修改" : "添加 Profile"}
         </button>
       </div>
-    </form>
+    </div>
   {/if}
 
   {#if filtered.length === 0}
