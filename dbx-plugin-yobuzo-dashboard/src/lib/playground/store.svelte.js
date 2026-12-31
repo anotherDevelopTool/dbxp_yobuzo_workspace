@@ -2,8 +2,9 @@ import {
   buildExampleFromSchema,
   extractFromResponse,
   fillObjectFromContext,
+  flattenAllJsonLeaves,
   lookupContextEntry,
-  lookupContextValue,
+  normKey,
 } from "./contextEngine.js";
 import { buildAppGroups, collectAllDataSources, routeApps } from "./filters.js";
 
@@ -12,6 +13,14 @@ const LS_CONTEXT = "ybz_pg_context_v1";
 const LS_CONTEXT_META = "ybz_pg_context_meta_v1";
 const LS_HISTORY = "ybz_pg_history_v1";
 const LS_PAYLOADS = "ybz_pg_payloads_v1";
+const LS_FIELD_HISTORY = "ybz_pg_field_history_v1";
+
+const SENSITIVE_HISTORY_RE =
+  /(password|passwd|pwd|secret|token|authorization|apikey|api_key|bearer|credential)/i;
+
+function isSensitiveField(fieldName) {
+  return SENSITIVE_HISTORY_RE.test(String(fieldName || ""));
+}
 
 function readJson(key, fallback) {
   try {
@@ -46,6 +55,11 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
 
   let envId = $state(savedSettings.envId || "local");
   let baseUrl = $state(savedSettings.baseUrl || "http://127.0.0.1:8080");
+  let similarityThreshold = $state(
+    Number.isFinite(savedSettings.similarityThreshold)
+      ? savedSettings.similarityThreshold
+      : 0.78,
+  );
 
   // Filters
   let search = $state("");
@@ -71,6 +85,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   let contextByApp = $state(readJson(LS_CONTEXT, {}));
   let contextMetaByApp = $state(readJson(LS_CONTEXT_META, {}));
   let history = $state(readJson(LS_HISTORY, []));
+  let fieldHistory = $state(readJson(LS_FIELD_HISTORY, {}));
   let savedPayloads = readJson(LS_PAYLOADS, {});
 
   // Derived data
@@ -148,7 +163,14 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   });
 
   function persistSettings() {
-    writeJson(LS_SETTINGS, { envId, baseUrl });
+    writeJson(LS_SETTINGS, { envId, baseUrl, similarityThreshold });
+  }
+
+  function setSimilarityThreshold(nextVal) {
+    const num = Number(nextVal);
+    if (!Number.isFinite(num)) return;
+    similarityThreshold = Math.min(1, Math.max(0.5, num));
+    persistSettings();
   }
 
   function setEnv(nextEnvId, customUrl) {
@@ -245,10 +267,18 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     // Params
     const nextParams = {};
     for (const p of route.parameters || []) {
-      const hit = lookupContextEntry(p.name, scopeCtx, route.path, p.name, scopeMeta);
+      const hit = lookupContextEntry(p.name, scopeCtx, route.path, p.name, scopeMeta, {
+        threshold: similarityThreshold,
+        schema: p.schema,
+      });
       if (hit) {
         nextParams[p.name] = String(hit.value);
-        nextHints[`param.${p.name}`] = hit.source;
+        nextHints[`param.${p.name}`] = {
+          source: hit.source,
+          score: hit.score,
+          matchType: hit.matchType,
+          matchedKey: hit.matchedKey,
+        };
       } else {
         const prev = saved?.params?.[p.name];
         nextParams[p.name] = prev ?? p.default ?? p.example ?? "";
@@ -269,7 +299,12 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       } else {
         baseHeaders.push({ key: "Authorization", value: bearer, enabled: true });
       }
-      nextHints["header.Authorization"] = tokHit.source;
+      nextHints["header.Authorization"] = {
+        source: tokHit.source,
+        score: 1,
+        matchType: "exact",
+        matchedKey: "token",
+      };
     }
     headersList = baseHeaders;
 
@@ -283,6 +318,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
             routePath: route.path,
             hintsMap: nextHints,
             ctxMeta: scopeMeta,
+            threshold: similarityThreshold,
           });
           bodyText = JSON.stringify(filled, null, 2);
         } else {
@@ -299,6 +335,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
               routePath: route.path,
               hintsMap: nextHints,
               ctxMeta: scopeMeta,
+              threshold: similarityThreshold,
             })
           : ex;
       bodyText = filled !== null && filled !== undefined ? JSON.stringify(filled, null, 2) : "";
@@ -335,10 +372,18 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
 
     const nextParams = { ...paramsMap };
     for (const p of selectedRoute.parameters || []) {
-      const hit = lookupContextEntry(p.name, ctx, selectedRoute.path, p.name, meta);
+      const hit = lookupContextEntry(p.name, ctx, selectedRoute.path, p.name, meta, {
+        threshold: similarityThreshold,
+        schema: p.schema,
+      });
       if (hit) {
         nextParams[p.name] = String(hit.value);
-        nextHints[`param.${p.name}`] = hit.source;
+        nextHints[`param.${p.name}`] = {
+          source: hit.source,
+          score: hit.score,
+          matchType: hit.matchType,
+          matchedKey: hit.matchedKey,
+        };
         filledCount += 1;
       }
     }
@@ -353,7 +398,12 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       } else {
         headersList = [...headersList, { key: "Authorization", value: bearer, enabled: true }];
       }
-      nextHints["header.Authorization"] = tokHit.source;
+      nextHints["header.Authorization"] = {
+        source: tokHit.source,
+        score: 1,
+        matchType: "exact",
+        matchedKey: "token",
+      };
       filledCount += 1;
     }
 
@@ -365,6 +415,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
           routePath: selectedRoute.path,
           hintsMap: bodyHints,
           ctxMeta: meta,
+          threshold: similarityThreshold,
         });
         bodyText = JSON.stringify(filled, null, 2);
         Object.assign(nextHints, bodyHints);
@@ -375,6 +426,24 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     }
     fillHints = nextHints;
     return filledCount;
+  }
+
+  function importJsonToContext(parsedObj, mode = "key") {
+    const scope = activeScope;
+    const data = mode === "all" ? flattenAllJsonLeaves(parsedObj) : extractFromResponse(parsedObj).extracted;
+    const keys = Object.keys(data || {});
+    if (keys.length === 0) return { count: 0, keys: [] };
+
+    const cur = { ...(contextByApp[scope] || {}), ...data };
+    contextByApp = { ...contextByApp, [scope]: cur };
+    writeJson(LS_CONTEXT, contextByApp);
+
+    const curMeta = { ...(contextMetaByApp[scope] || {}) };
+    for (const k of keys) curMeta[k] = "JSON貼付";
+    contextMetaByApp = { ...contextMetaByApp, [scope]: curMeta };
+    writeJson(LS_CONTEXT_META, contextMetaByApp);
+
+    return { count: keys.length, keys };
   }
 
   function setContextValue(key, value, source = "手動") {
@@ -446,6 +515,23 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       bodyText,
     };
     writeJson(LS_PAYLOADS, savedPayloads);
+
+    // Record field-level input history (excluding sensitive fields)
+    for (const [pk, pv] of Object.entries(paramsMap || {})) {
+      recordFieldValue(pk, pv);
+    }
+    for (const h of headersList || []) {
+      if (h.enabled && h.key && h.value) {
+        recordFieldValue(h.key, h.value);
+      }
+    }
+    if (bodyText.trim()) {
+      try {
+        recordObjectFields(JSON.parse(bodyText));
+      } catch {
+        // ignore invalid JSON
+      }
+    }
 
     try {
       const res = await invokeFn("dashboard/playground/proxy", {
@@ -520,6 +606,59 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     writeJson(LS_HISTORY, []);
   }
 
+  function getFieldHistory(fieldName) {
+    const nk = normKey(fieldName);
+    if (!nk || isSensitiveField(fieldName)) return [];
+    const list = fieldHistory[nk];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function recordFieldValue(fieldName, rawVal) {
+    const nk = normKey(fieldName);
+    if (!nk || isSensitiveField(fieldName)) return;
+    if (rawVal === undefined || rawVal === null || typeof rawVal === "object") return;
+    const val = String(rawVal).trim();
+    if (!val || val.length > 200) return;
+    const prev = Array.isArray(fieldHistory[nk]) ? fieldHistory[nk] : [];
+    const next = [val, ...prev.filter((item) => item !== val)].slice(0, 10);
+    if (next.length === prev.length && next.every((v, i) => v === prev[i])) return;
+    fieldHistory = { ...fieldHistory, [nk]: next };
+    writeJson(LS_FIELD_HISTORY, fieldHistory);
+  }
+
+  function recordObjectFields(obj) {
+    if (!obj || typeof obj !== "object") return;
+    if (Array.isArray(obj)) {
+      obj.slice(0, 5).forEach((it) => recordObjectFields(it));
+      return;
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && typeof v === "object") {
+        recordObjectFields(v);
+      } else if (typeof v === "string" || typeof v === "number") {
+        recordFieldValue(k, v);
+      }
+    }
+  }
+
+  function removeFieldHistoryValue(fieldName, val) {
+    const nk = normKey(fieldName);
+    if (!nk) return;
+    const prev = Array.isArray(fieldHistory[nk]) ? fieldHistory[nk] : [];
+    const next = prev.filter((item) => item !== val);
+    fieldHistory = { ...fieldHistory, [nk]: next };
+    writeJson(LS_FIELD_HISTORY, fieldHistory);
+  }
+
+  function clearFieldHistory(fieldName) {
+    const nk = normKey(fieldName);
+    if (!nk) return;
+    const next = { ...fieldHistory };
+    delete next[nk];
+    fieldHistory = next;
+    writeJson(LS_FIELD_HISTORY, fieldHistory);
+  }
+
   return {
     get catalog() { return catalog; },
     get catalogSource() { return catalogSource; },
@@ -527,6 +666,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     get loadingCatalog() { return loadingCatalog; },
     get envId() { return envId; },
     get baseUrl() { return baseUrl; },
+    get similarityThreshold() { return similarityThreshold; },
     get search() { return search; },
     set search(v) { search = v; },
     get selectedApps() { return selectedApps; },
@@ -557,9 +697,12 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     get activeToken() { return activeToken; },
     get fullUrl() { return fullUrl; },
     get history() { return history; },
+    get fieldHistory() { return fieldHistory; },
 
     setEnv,
     setBaseUrl,
+    setSimilarityThreshold,
+    importJsonToContext,
     toggleAppFilter,
     clearAppFilter,
     toggleQuickFilter,
@@ -577,5 +720,9 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     sendRequest,
     replayHistory,
     clearHistory,
+    getFieldHistory,
+    recordFieldValue,
+    removeFieldHistoryValue,
+    clearFieldHistory,
   };
 }

@@ -7,6 +7,7 @@
    * - firebase: Firebase flame (#FFCA28 / #F57C00)
    * - qr: QR code matrix (#6366F1)
    * - ssm: SSM tunnel/terminal (#10B981)
+   * - api_playground: API send/play arrow + endpoint nodes (#0284C7 -> #2563EB)
    * - reload / yaml: utility icons
    */
   let { type = "aws_sso", size = 18 } = $props();
@@ -51,6 +52,21 @@
       <rect x="13.5" y="5.5" width="5" height="5" rx="0.8" fill="none" stroke="#fff" stroke-width="1.5" />
       <rect x="5.5" y="13.5" width="5" height="5" rx="0.8" fill="none" stroke="#fff" stroke-width="1.5" />
       <path d="M13.5 13.5h2v2h-2zM16.5 13.5h2v2h-2zM13.5 16.5h2v2h-2zM16.5 16.5h2v2h-2z" fill="#fff" />
+    </svg>
+  {:else if type === "api_playground"}
+    <svg viewBox="0 0 24 24" width={size} height={size}>
+      <defs>
+        <linearGradient id="pgBrandGrad" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#06B6D4" />
+          <stop offset="100%" stop-color="#2563EB" />
+        </linearGradient>
+      </defs>
+      <rect width="24" height="24" rx="5" fill="url(#pgBrandGrad)" />
+      <!-- API bracket pair -->
+      <path d="M7.5 6.8C6 6.8 5.5 7.6 5.5 8.8v1.6c0 .9-.4 1.4-1.1 1.6.7.2 1.1.7 1.1 1.6v1.6c0 1.2.5 2 2 2" fill="none" stroke="rgba(255,255,255,0.82)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M16.5 6.8c1.5 0 2 .8 2 2v1.6c0 .9.4 1.4 1.1 1.6-.7.2-1.1.7-1.1 1.6v1.6c0 1.2-.5 2-2 2" fill="none" stroke="rgba(255,255,255,0.82)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+      <!-- Expressive send / play triangle -->
+      <path d="M10.1 8.4l5.4 3.6-5.4 3.6V8.4z" fill="#fff" />
     </svg>
   {:else if type === "reload"}
     <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

@@ -45,37 +45,231 @@ const SKIP_EXTRACT_KEYS = new Set([
   "message",
   "msg",
   "error",
+  "errors",
   "success",
   "ok",
   "result",
   "timestamp",
   "version",
+  "total",
+  "totalcount",
+  "page",
+  "pages",
+  "size",
+  "pagesize",
+  "limit",
+  "offset",
+  "hasnext",
+  "hasprev",
 ]);
 
-/**
- * Lookup a value in ctxObj with exact dotted path, trailing-2-segment path,
- * exact normalized key, entity-aware "id" match, and token aliases.
- * Returns { value, source } or null.
- */
-export function lookupContextEntry(fieldName, ctxObj, routePath = "", fieldPath = "", ctxMeta = {}) {
-  if (!ctxObj || (!fieldName && !fieldPath)) return null;
+const MAX_EXTRACTED_KEYS = 60;
+const MAX_VALUE_LEN = 200;
 
-  // 0. Exact dotted field path match (e.g. "wayTo.ridePoint.address" or "recipient.name")
+// Business alias groups for Tier 2 matching (0.92 score)
+const ALIAS_GROUPS = [
+  ["token", "accesstoken", "idtoken", "jwt", "authtoken", "bearertoken"],
+  ["email", "mail", "mailaddress", "emailaddress"],
+  ["phone", "tel", "phonenumber", "telno", "mobile", "mobileno"],
+  ["userloginid", "loginid", "email", "mail"],
+  ["userid", "uid", "accountid"],
+  ["address", "addr", "fulladdress"],
+];
+
+// Semantic suffix guardrail: if both keys carry one of these canonical suffixes
+// and they differ (e.g. driverId vs driverName, rideLat vs rideLng), reject fuzzy match.
+const SUFFIX_CANON = [
+  ["address", "address"],
+  ["addr", "address"],
+  ["email", "email"],
+  ["mail", "email"],
+  ["phone", "phone"],
+  ["tel", "phone"],
+  ["token", "token"],
+  ["name", "name"],
+  ["time", "time"],
+  ["date", "date"],
+  ["lat", "lat"],
+  ["latitude", "lat"],
+  ["lng", "lng"],
+  ["lon", "lng"],
+  ["longitude", "lng"],
+  ["code", "code"],
+  ["url", "url"],
+  ["uri", "url"],
+  ["flag", "flag"],
+  ["status", "status"],
+  ["count", "count"],
+  ["price", "price"],
+  ["fee", "price"],
+  ["id", "id"],
+];
+
+function tokenizeKey(key) {
+  const leaf = String(key || "").split(".").pop() || "";
+  return leaf
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[_\-.\[\]]+/g, " ")
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function getSemanticSuffix(key) {
+  const tokens = tokenizeKey(key);
+  if (tokens.length === 0) return "";
+  const last = tokens[tokens.length - 1];
+  for (const [raw, canon] of SUFFIX_CANON) {
+    if (last === raw) return canon;
+  }
+  return "";
+}
+
+function isAliasPair(aNorm, bNorm) {
+  for (const group of ALIAS_GROUPS) {
+    if (group.includes(aNorm) && group.includes(bNorm)) return true;
+  }
+  return false;
+}
+
+function jaroWinkler(s1, s2) {
+  if (s1 === s2) return 1;
+  const len1 = s1.length;
+  const len2 = s2.length;
+  if (len1 === 0 || len2 === 0) return 0;
+
+  const matchDist = Math.max(0, Math.floor(Math.max(len1, len2) / 2) - 1);
+  const m1 = new Array(len1).fill(false);
+  const m2 = new Array(len2).fill(false);
+
+  let matches = 0;
+  for (let i = 0; i < len1; i++) {
+    const start = Math.max(0, i - matchDist);
+    const end = Math.min(i + matchDist + 1, len2);
+    for (let j = start; j < end; j++) {
+      if (m2[j] || s1[i] !== s2[j]) continue;
+      m1[i] = true;
+      m2[j] = true;
+      matches++;
+      break;
+    }
+  }
+  if (matches === 0) return 0;
+
+  let transpositions = 0;
+  let k = 0;
+  for (let i = 0; i < len1; i++) {
+    if (!m1[i]) continue;
+    while (!m2[k]) k++;
+    if (s1[i] !== s2[k]) transpositions++;
+    k++;
+  }
+
+  const jaro =
+    (matches / len1 + matches / len2 + (matches - transpositions / 2) / matches) / 3;
+
+  let prefix = 0;
+  const maxPrefix = Math.min(4, len1, len2);
+  for (let i = 0; i < maxPrefix; i++) {
+    if (s1[i] === s2[i]) prefix++;
+    else break;
+  }
+  return jaro + prefix * 0.1 * (1 - jaro);
+}
+
+function computeTokenSimilarity(aKey, bKey) {
+  const ta = tokenizeKey(aKey);
+  const tb = tokenizeKey(bKey);
+  if (ta.length === 0 || tb.length === 0) return 0;
+  const sa = new Set(ta);
+  const sb = new Set(tb);
+  let inter = 0;
+  for (const t of sa) {
+    if (sb.has(t)) inter++;
+  }
+  if (inter === 0) return 0;
+  const union = sa.size + sb.size - inter;
+  const jaccard = inter / union;
+  const minSize = Math.min(sa.size, sb.size);
+  const containment = inter / minSize;
+  return Math.min(0.9, jaccard * 0.65 + containment * 0.25);
+}
+
+function isTypeCompatible(ctxVal, schema, templateVal) {
+  const typ =
+    schema?.type ||
+    (typeof templateVal === "number"
+      ? "number"
+      : typeof templateVal === "boolean"
+        ? "boolean"
+        : undefined);
+  if (!typ) return true;
+  if (typ === "boolean") {
+    return (
+      typeof ctxVal === "boolean" ||
+      String(ctxVal).toLowerCase() === "true" ||
+      String(ctxVal).toLowerCase() === "false"
+    );
+  }
+  if (typ === "integer" || typ === "number") {
+    if (typeof ctxVal === "number") return Number.isFinite(ctxVal);
+    return String(ctxVal).trim() !== "" && Number.isFinite(Number(ctxVal));
+  }
+  return true;
+}
+
+/**
+ * 4-tier context lookup with safety guardrails:
+ *   Tier 1 (1.00): exact dotted path, trailing-2-segment path, exact normalized match
+ *   Tier 2 (0.92): business alias group & entity-aware path "id" match
+ *   Tier 3 (0.78~0.90): camelCase/snake_case token Jaccard + containment
+ *   Tier 4 (0.75~0.90): Jaro-Winkler character similarity
+ * Returns { value, source, score, matchType, matchedKey } or null.
+ */
+export function lookupContextEntry(
+  fieldName,
+  ctxObj,
+  routePath = "",
+  fieldPath = "",
+  ctxMeta = {},
+  options = {},
+) {
+  if (!ctxObj || (!fieldName && !fieldPath)) return null;
+  const threshold = Number.isFinite(options?.threshold) ? options.threshold : 0.78;
+  const schema = options?.schema;
+  const templateVal = options?.templateVal;
+
+  const entries = Object.entries(ctxObj).filter(
+    ([, v]) => v !== undefined && v !== null && v !== "",
+  );
+  if (entries.length === 0) return null;
+
+  const makeHit = (k, v, score, matchType) => {
+    const meta = ctxMeta?.[k] ? ` (${ctxMeta[k]})` : "";
+    const pct = Math.round(score * 100);
+    const label =
+      matchType === "exact"
+        ? `コンテキスト:${k}${meta}`
+        : `コンテキスト:${k} (${pct}%)${meta}`;
+    return { value: v, source: label, score, matchType, matchedKey: k };
+  };
+
+  // Tier 1a: Exact dotted field path match
   if (fieldPath) {
     const fpNorm = normKey(fieldPath);
-    for (const [k, v] of Object.entries(ctxObj)) {
-      if (k.includes(".") && normKey(k) === fpNorm && v !== undefined && v !== null && v !== "") {
-        const src = ctxMeta?.[k] ? ` (${ctxMeta[k]})` : "";
-        return { value: v, source: `コンテキスト:${k}${src}` };
+    for (const [k, v] of entries) {
+      if (k.includes(".") && normKey(k) === fpNorm) {
+        return makeHit(k, v, 1, "exact");
       }
     }
+    // Tier 1b: Trailing 2 segments (e.g. "ridePoint.address")
     const segs = fieldPath.split(".");
     if (segs.length >= 2) {
       const tail2 = segs.slice(-2).join(".").toLowerCase();
-      for (const [k, v] of Object.entries(ctxObj)) {
-        if (k.includes(".") && k.toLowerCase().endsWith(tail2) && v !== undefined && v !== null && v !== "") {
-          const src = ctxMeta?.[k] ? ` (${ctxMeta[k]})` : "";
-          return { value: v, source: `コンテキスト:${k}${src}` };
+      for (const [k, v] of entries) {
+        if (k.includes(".") && k.toLowerCase().endsWith(tail2)) {
+          return makeHit(k, v, 1, "exact");
         }
       }
     }
@@ -84,41 +278,69 @@ export function lookupContextEntry(fieldName, ctxObj, routePath = "", fieldPath 
   const target = normKey(fieldName);
   if (!target) return null;
 
-  // 1. Exact normalized match on flat keys
-  for (const [k, v] of Object.entries(ctxObj)) {
-    if (!k.includes(".") && normKey(k) === target && v !== undefined && v !== null && v !== "") {
-      const src = ctxMeta?.[k] ? ` (${ctxMeta[k]})` : "";
-      return { value: v, source: `コンテキスト:${k}${src}` };
+  // Tier 1c: Exact normalized flat key match
+  for (const [k, v] of entries) {
+    if (!k.includes(".") && normKey(k) === target) {
+      return makeHit(k, v, 1, "exact");
     }
   }
 
-  // 2. Entity-aware "id" match (e.g. /orders/{id} -> orderId)
+  // Tier 2a: Entity-aware "id" match (e.g. /orders/{id} -> orderId)
   if (target === "id" && routePath) {
     const segs = routePath.toLowerCase().split("/").filter(Boolean);
     for (let i = segs.length - 1; i >= 0; i--) {
       const s = segs[i].replace(/s$/, "");
       const guess = normKey(`${s}Id`);
-      for (const [k, v] of Object.entries(ctxObj)) {
-        if (normKey(k) === guess && v !== undefined && v !== null && v !== "") {
-          const src = ctxMeta?.[k] ? ` (${ctxMeta[k]})` : "";
-          return { value: v, source: `コンテキスト:${k}${src}` };
+      for (const [k, v] of entries) {
+        if (normKey(k) === guess && isTypeCompatible(v, schema, templateVal)) {
+          return makeHit(k, v, 0.94, "alias");
         }
       }
     }
   }
 
-  // 3. Common token aliases
-  if (target.includes("token")) {
-    for (const cand of ["token", "accessToken", "idToken", "firebaseToken", "deviceToken"]) {
-      const val = ctxObj[cand];
-      if (val !== undefined && val !== null && val !== "") {
-        const src = ctxMeta?.[cand] ? ` (${ctxMeta[cand]})` : "";
-        return { value: val, source: `コンテキスト:${cand}${src}` };
+  // Skip fuzzy matching if threshold is strict (>= 0.99)
+  if (threshold >= 0.99) return null;
+
+  const targetSuffix = getSemanticSuffix(fieldName);
+  let best = null;
+
+  for (const [k, v] of entries) {
+    if (!isTypeCompatible(v, schema, templateVal)) continue;
+
+    const kLeaf = k.includes(".") ? k.split(".").pop() : k;
+    const kNorm = normKey(kLeaf);
+    if (!kNorm) continue;
+
+    // Tier 2b: Alias group match (0.92)
+    if (isAliasPair(target, kNorm) && 0.92 >= threshold) {
+      if (!best || 0.92 > best.score) {
+        best = makeHit(k, v, 0.92, "alias");
       }
+      continue;
+    }
+
+    // Safety guardrail: reject conflicting semantic suffixes (id vs name, lat vs lng, etc.)
+    const kSuffix = getSemanticSuffix(kLeaf);
+    if (targetSuffix && kSuffix && targetSuffix !== kSuffix) {
+      continue;
+    }
+
+    // Avoid fuzzy matching very short generic names (e.g. "id" matching random "*id")
+    if (target.length < 3 || kNorm.length < 3) continue;
+
+    // Tier 3: Token similarity (Jaccard + containment)
+    const tokScore = computeTokenSimilarity(fieldName, kLeaf);
+    // Tier 4: Jaro-Winkler character similarity (capped at 0.90 so exact/alias win)
+    const jwScore = Math.min(0.9, jaroWinkler(target, kNorm));
+    const score = Math.max(tokScore, jwScore);
+
+    if (score >= threshold && (!best || score > best.score)) {
+      best = makeHit(k, v, score, "fuzzy");
     }
   }
 
-  return null;
+  return best;
 }
 
 export function lookupContextValue(key, ctxObj, routePath = "", fieldPath = "") {
@@ -128,7 +350,13 @@ export function lookupContextValue(key, ctxObj, routePath = "", fieldPath = "") 
 
 export function coerceLike(rawVal, schema, templateVal = undefined) {
   if (rawVal === undefined || rawVal === null) return rawVal;
-  const typ = schema?.type || (typeof templateVal === "number" ? "number" : typeof templateVal === "boolean" ? "boolean" : undefined);
+  const typ =
+    schema?.type ||
+    (typeof templateVal === "number"
+      ? "number"
+      : typeof templateVal === "boolean"
+        ? "boolean"
+        : undefined);
   if (typ === "integer" || typ === "number") {
     const n = Number(rawVal);
     return Number.isFinite(n) && rawVal !== "" ? n : rawVal;
@@ -168,13 +396,13 @@ export function buildExampleFromSchema(schema, depth = 0) {
 }
 
 /**
- * Recursively fills object fields from context and records filled field paths in `hintsMap`.
+ * Recursively fills object fields from context and records structured hints in `hintsMap`.
  */
 export function fillObjectFromContext(
   obj,
   schema,
   ctxObj,
-  { routePath = "", prefix = "", hintsMap = {}, ctxMeta = {} } = {},
+  { routePath = "", prefix = "", hintsMap = {}, ctxMeta = {}, threshold = 0.78 } = {},
 ) {
   if (!obj || typeof obj !== "object") return obj;
   if (Array.isArray(obj)) {
@@ -184,6 +412,7 @@ export function fillObjectFromContext(
         prefix: `${prefix}[${idx}]`,
         hintsMap,
         ctxMeta,
+        threshold,
       }),
     );
   }
@@ -199,12 +428,22 @@ export function fillObjectFromContext(
         prefix: curPath,
         hintsMap,
         ctxMeta,
+        threshold,
       });
     } else {
-      const hit = lookupContextEntry(key, ctxObj, routePath, curPath, ctxMeta);
+      const hit = lookupContextEntry(key, ctxObj, routePath, curPath, ctxMeta, {
+        threshold,
+        schema: propSchema,
+        templateVal: cur,
+      });
       if (hit) {
         out[key] = coerceLike(hit.value, propSchema, cur);
-        hintsMap[curPath] = hit.source;
+        hintsMap[curPath] = {
+          source: hit.source,
+          score: hit.score,
+          matchType: hit.matchType,
+          matchedKey: hit.matchedKey,
+        };
       } else {
         out[key] = cur;
       }
@@ -213,17 +452,45 @@ export function fillObjectFromContext(
   return out;
 }
 
-function isExtractableKey(k) {
-  const low = String(k || "").toLowerCase();
-  return (
-    TOKEN_KEYS.has(low) ||
-    INTERESTING_KEYS.has(low) ||
-    low.endsWith("id") ||
-    low.endsWith("_id") ||
-    low.endsWith("name") ||
-    low.endsWith("time") ||
-    low.endsWith("address")
-  );
+function isNoiseValue(key, val) {
+  if (val === null || val === undefined || val === "") return true;
+  const low = String(key || "").toLowerCase();
+  if (TOKEN_KEYS.has(low)) return false;
+  if (typeof val === "string" && val.length > MAX_VALUE_LEN) return true;
+  return false;
+}
+
+/**
+ * Flatten ALL primitive leaf values from any pasted JSON object/array into dot-path keys.
+ */
+export function flattenAllJsonLeaves(parsedBody) {
+  const out = {};
+  function visit(node, relPath = "", depth = 0) {
+    if (depth > 6 || node === null || node === undefined) return;
+    if (Array.isArray(node)) {
+      if (node.length > 0 && typeof node[0] === "object" && node[0] !== null) {
+        visit(node[0], relPath, depth + 1);
+      }
+      return;
+    }
+    if (typeof node !== "object") {
+      if (relPath && node !== "") {
+        out[relPath] = node;
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      const curRel = relPath ? `${relPath}.${k}` : k;
+      if (v === null || v === undefined || v === "") continue;
+      if (typeof v === "object") {
+        visit(v, curRel, depth + 1);
+      } else {
+        out[curRel] = v;
+      }
+    }
+  }
+  visit(parsedBody, "", 0);
+  return out;
 }
 
 /**
@@ -239,6 +506,7 @@ export function extractFromResponse(parsedBody) {
 
   function visit(node, relPath = "", depth = 0) {
     if (depth > 5 || node === null || node === undefined) return;
+    if (Object.keys(extracted).length >= MAX_EXTRACTED_KEYS) return;
     if (Array.isArray(node)) {
       if (node.length > 0 && typeof node[0] === "object" && node[0] !== null) {
         for (const item of node.slice(0, 15)) {
@@ -246,8 +514,10 @@ export function extractFromResponse(parsedBody) {
             const fields = {};
             for (const [k, v] of Object.entries(item)) {
               if (v !== null && v !== undefined && typeof v !== "object" && v !== "") {
-                if (isExtractableKey(k) || k === "title" || k === "status") {
-                  fields[k] = v;
+                if (!SKIP_EXTRACT_KEYS.has(k.toLowerCase()) || k === "status") {
+                  if (!isNoiseValue(k, v) && Object.keys(fields).length < 12) {
+                    fields[k] = v;
+                  }
                 }
               }
             }
@@ -256,7 +526,6 @@ export function extractFromResponse(parsedBody) {
             }
           }
         }
-        // Seed context from first item in the list
         visit(node[0], "", depth + 1);
       }
       return;
@@ -265,20 +534,18 @@ export function extractFromResponse(parsedBody) {
     if (typeof node !== "object") return;
 
     for (const [k, v] of Object.entries(node)) {
+      if (Object.keys(extracted).length >= MAX_EXTRACTED_KEYS) break;
       const curRel = relPath ? `${relPath}.${k}` : k;
       const low = k.toLowerCase();
 
       if (v !== null && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) {
-        if (SKIP_EXTRACT_KEYS.has(low) && depth === 0) continue;
-        if (v === "") continue;
-        if (!isExtractableKey(k)) continue;
+        if (SKIP_EXTRACT_KEYS.has(low) && depth <= 1) continue;
+        if (isNoiseValue(k, v)) continue;
 
-        // Store nested dotted path (e.g. "wayTo.orderID", "recipient.name")
         if (curRel.includes(".")) {
           extracted[curRel] = v;
         }
 
-        // Protect primary wayTo.* flat keys from being overwritten by wayBack.*
         const isWayBack = curRel.startsWith("wayBack.");
         if (!isWayBack || extracted[k] === undefined) {
           if (low === "name" && relPath) {

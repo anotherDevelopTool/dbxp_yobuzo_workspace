@@ -1,14 +1,16 @@
 <script>
-  import JsonTreeView from "./JsonTreeView.svelte";
   import BodyFormNode from "./BodyFormNode.svelte";
+  import HistoryInput from "./HistoryInput.svelte";
+  import SchemaView from "./SchemaView.svelte";
   import SqlHandlerView from "./SqlHandlerView.svelte";
   import FlowChartView from "./FlowChartView.svelte";
 
   let { store, onNotify } = $props();
 
   let activeTab = $state("body"); // body | params | headers | schema | sql | flow
-  let expandSignal = $state(0);
-  let collapseSignal = $state(0);
+  let formExpandSignal = $state(0);
+  let formCollapseSignal = $state(0);
+  let jsonCopied = $state(false);
 
   let route = $derived(store.selectedRoute);
   let reqSchema = $derived(route?.requestBody?.schema || null);
@@ -30,6 +32,44 @@
     Boolean(reqSchema?.properties && Object.keys(reqSchema.properties).length > 0) ||
       Boolean(parsedBodyObj && Object.keys(parsedBodyObj).length > 0),
   );
+
+  let jsonStatus = $derived.by(() => {
+    const raw = String(store.bodyText || "");
+    if (!raw.trim()) return { valid: true, empty: true, lines: 0, bytes: 0, err: "" };
+    const lines = raw.split(/\r?\n/).length;
+    const bytes = new Blob([raw]).size;
+    try {
+      JSON.parse(raw);
+      return { valid: true, empty: false, lines, bytes, err: "" };
+    } catch (e) {
+      return { valid: false, empty: false, lines, bytes, err: String(e?.message || e) };
+    }
+  });
+
+  function handleJsonKeydown(e) {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const val = store.bodyText || "";
+      store.bodyText = val.slice(0, start) + "  " + val.slice(end);
+      queueMicrotask(() => {
+        el.selectionStart = el.selectionEnd = start + 2;
+      });
+    }
+  }
+
+  async function copyBodyJson() {
+    if (!store.bodyText) return;
+    try {
+      await navigator.clipboard.writeText(store.bodyText);
+      jsonCopied = true;
+      setTimeout(() => (jsonCopied = false), 1400);
+    } catch {
+      onNotify?.("コピーに失敗しました", "error");
+    }
+  }
 
   function methodTone(method) {
     const m = String(method || "GET").toUpperCase();
@@ -136,27 +176,62 @@
               <span class="req-sub-hint">OpenAPI Schema + コンテキスト変数から自動補完しました</span>
             </div>
             <div class="req-sub-actions">
+              {#if store.bodyMode === "form" && hasFormStructure}
+                <button type="button" class="req-pill-btn" onclick={() => (formExpandSignal += 1)}>すべて展開</button>
+                <button type="button" class="req-pill-btn" onclick={() => (formCollapseSignal += 1)}>すべて折畳</button>
+              {/if}
               <button type="button" class="req-pill-btn" onclick={formatBody}>整形</button>
               <button type="button" class="req-pill-btn" onclick={() => store.resetBodyToSchema()}>サンプルに戻す</button>
             </div>
           </div>
 
           {#if store.bodyMode === "json"}
-            <textarea
-              class="req-textarea"
-              placeholder="JSON Request Body..."
-              bind:value={store.bodyText}
-              spellcheck="false"
-            ></textarea>
+            <div class="req-json-shell" class:invalid={!jsonStatus.valid}>
+              <div class="req-json-bar">
+                <div class="req-json-meta">
+                  {#if jsonStatus.empty}
+                    <span class="req-jbadge muted">空 Body</span>
+                  {:else if jsonStatus.valid}
+                    <span class="req-jbadge ok">✓ 有効 JSON</span>
+                  {:else}
+                    <span class="req-jbadge err" title={jsonStatus.err}>⚠ 構文エラー</span>
+                  {/if}
+                  {#if !jsonStatus.empty}
+                    <span class="req-jstat">{jsonStatus.lines} 行 · {jsonStatus.bytes} B</span>
+                  {/if}
+                </div>
+                <button
+                  type="button"
+                  class="req-jcopy"
+                  disabled={!store.bodyText}
+                  onclick={copyBodyJson}
+                >
+                  {jsonCopied ? "済" : "コピー"}
+                </button>
+              </div>
+              <textarea
+                class="req-textarea"
+                placeholder="JSON Request Body..."
+                bind:value={store.bodyText}
+                onkeydown={handleJsonKeydown}
+                spellcheck="false"
+              ></textarea>
+              {#if !jsonStatus.valid && jsonStatus.err}
+                <div class="req-jerr">{jsonStatus.err}</div>
+              {/if}
+            </div>
           {:else if !hasFormStructure}
             <div class="req-muted">このエンドポイントには構造化 Body フィールドがありません。JSON モードで編集してください。</div>
           {:else}
             <div class="req-form-tree">
               <BodyFormNode
+                {store}
                 schema={reqSchema}
                 value={parsedBodyObj || {}}
                 requiredKeys={reqSchema?.required || []}
                 fillHints={store.fillHints}
+                expandSignal={formExpandSignal}
+                collapseSignal={formCollapseSignal}
                 onChange={handleBodyFormChange}
               />
             </div>
@@ -168,27 +243,43 @@
           {#if (route.parameters || []).length === 0}
             <div class="req-muted">この API には Path / Query パラメータがありません。</div>
           {:else}
-            <div class="req-param-list">
+            <div class="req-hdr-top">
+              <span class="req-hdr-meta">Params ({(route.parameters || []).length})</span>
+            </div>
+            <div class="req-param-table">
+              <div class="req-param-head">
+                <span>Name</span>
+                <span>In</span>
+                <span>Value</span>
+                <span>説明</span>
+              </div>
               {#each route.parameters as p (p.name)}
-                {@const pCtx = store.fillHints?.[`param.${p.name}`]}
-                <label class="req-param-row">
+                {@const pHintRaw = store.fillHints?.[`param.${p.name}`]}
+                {@const pHint = pHintRaw ? (typeof pHintRaw === "string" ? { source: pHintRaw, score: 1, matchType: "exact" } : pHintRaw) : null}
+                {@const pFuzzy = Boolean(pHint && pHint.matchType !== "exact")}
+                <div class="req-param-row" class:auto-exact={Boolean(pHint) && !pFuzzy} class:auto-fuzzy={pFuzzy}>
                   <span class="req-param-k">
                     <code>{p.name}</code>
-                    <span class="req-param-in">{p.in}</span>
                     {#if p.required}<span class="req-star">*</span>{/if}
-                    {#if pCtx}<span class="req-ctx-pill" title={pCtx}>ctx</span>{/if}
+                    {#if pHint}
+                      <span class="req-ctx-pill" class:fuzzy={pFuzzy} title={pHint.source}>
+                        {pFuzzy ? `~${Math.round((pHint.score || 0) * 100)}%` : "ctx"}
+                      </span>
+                    {/if}
                   </span>
-                  <input
-                    type="text"
-                    class="req-input"
-                    class:ctx-filled={Boolean(pCtx)}
-                    placeholder={p.description || p.example || p.name}
+                  <span class="req-param-in {p.in === 'path' ? 'is-path' : 'is-query'}">{p.in}</span>
+                  <HistoryInput
+                    {store}
+                    fieldKey={p.name}
+                    variant="table"
+                    placeholder={p.example || p.name}
                     value={store.paramsMap[p.name] ?? ""}
-                    oninput={(e) => {
-                      store.paramsMap = { ...store.paramsMap, [p.name]: e.currentTarget.value };
+                    onInput={(v) => {
+                      store.paramsMap = { ...store.paramsMap, [p.name]: v };
                     }}
                   />
-                </label>
+                  <span class="req-param-desc" title={p.description || ""}>{p.description || "—"}</span>
+                </div>
               {/each}
             </div>
           {/if}
@@ -196,11 +287,23 @@
 
       {:else if activeTab === "headers"}
         <div class="req-card">
-          <div class="req-headers">
+          <div class="req-hdr-top">
+            <span class="req-hdr-meta">Headers ({store.headersList.length})</span>
+            <button type="button" class="req-pill-btn sm" onclick={addHeader}>+ Header 追加</button>
+          </div>
+          <div class="req-hdr-table">
+            <div class="req-hdr-head">
+              <span></span>
+              <span>Key</span>
+              <span>Value</span>
+              <span></span>
+            </div>
             {#each store.headersList as h, idx}
-              <div class="req-header-row">
+              {@const isAuthAuto = h.key.toLowerCase() === "authorization" && Boolean(store.fillHints?.["header.Authorization"])}
+              <div class="req-header-row" class:disabled={!h.enabled} class:auto-auth={isAuthAuto}>
                 <input
                   type="checkbox"
+                  class="req-hdr-chk"
                   checked={h.enabled}
                   onchange={(e) => {
                     store.headersList = store.headersList.map((item, i) =>
@@ -210,7 +313,7 @@
                 />
                 <input
                   type="text"
-                  class="req-input"
+                  class="req-hdr-input"
                   placeholder="Header 名"
                   value={h.key}
                   oninput={(e) => {
@@ -219,49 +322,37 @@
                     );
                   }}
                 />
-                <input
-                  type="text"
-                  class="req-input"
+                <HistoryInput
+                  {store}
+                  fieldKey={h.key || "header"}
+                  variant="table"
                   placeholder="値"
                   value={h.value}
-                  oninput={(e) => {
+                  onInput={(v) => {
                     store.headersList = store.headersList.map((item, i) =>
-                      i === idx ? { ...item, value: e.currentTarget.value } : item,
+                      i === idx ? { ...item, value: v } : item,
                     );
                   }}
                 />
-                <button type="button" class="req-pill-btn" onclick={() => removeHeader(idx)}>×</button>
+                <button
+                  type="button"
+                  class="req-hdr-del"
+                  title="削除"
+                  onclick={() => removeHeader(idx)}
+                >
+                  ×
+                </button>
               </div>
             {/each}
-            <div>
-              <button type="button" class="req-pill-btn" onclick={addHeader}>+ Header 追加</button>
-            </div>
           </div>
         </div>
 
       {:else if activeTab === "schema"}
-        <div class="req-schema-bar">
-          <button type="button" class="req-pill-btn" onclick={() => (expandSignal += 1)}>すべて展開</button>
-          <button type="button" class="req-pill-btn" onclick={() => (collapseSignal += 1)}>すべて折畳</button>
-        </div>
-        <div class="req-schema-grid">
-          <div class="req-card">
-            <div class="req-schema-title">Request Schema</div>
-            {#if reqSchema}
-              <JsonTreeView value={reqSchema} {expandSignal} {collapseSignal} />
-            {:else}
-              <div class="req-muted">Request Schema なし</div>
-            {/if}
-          </div>
-          <div class="req-card">
-            <div class="req-schema-title">Response Schema (200)</div>
-            {#if respSchema}
-              <JsonTreeView value={respSchema} {expandSignal} {collapseSignal} />
-            {:else}
-              <div class="req-muted">Response Schema なし</div>
-            {/if}
-          </div>
-        </div>
+        <SchemaView
+          {reqSchema}
+          {respSchema}
+          schemaSource={route.schemaSource}
+        />
 
       {:else if activeTab === "sql"}
         <SqlHandlerView {route} />
@@ -404,11 +495,13 @@
     background: var(--pg-solid, #ffffff);
     border: 1px solid var(--pg-border, #e2e8f0);
     border-radius: 12px;
-    padding: 14px 16px;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
     box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    flex: 1;
+    min-height: 0;
   }
 
   .req-subbar {
@@ -475,57 +568,187 @@
     color: #2563eb;
   }
 
-  .req-textarea {
-    min-height: 220px;
-    width: 100%;
-    box-sizing: border-box;
-    padding: 12px 14px;
+  .req-json-shell {
+    flex: 1;
+    min-height: 120px;
+    display: flex;
+    flex-direction: column;
     border-radius: 10px;
-    border: 1px solid var(--pg-border, #cbd5e1);
-    background: var(--pg-bg-soft, #f8fafc);
-    color: var(--pg-text, #0f172a);
+    border: 1px solid var(--pg-border);
+    background: var(--pg-bg-soft);
+    overflow: hidden;
+    transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  }
+  .req-json-shell:focus-within {
+    border-color: #3b82f6;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
+  }
+  .req-json-shell.invalid {
+    border-color: var(--pg-red-border);
+  }
+  .req-json-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    background: var(--pg-panel);
+    border-bottom: 1px solid var(--pg-border);
+  }
+  .req-json-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .req-jbadge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+  .req-jbadge.ok { background: var(--pg-green-bg); color: var(--pg-green-fg); }
+  .req-jbadge.err { background: var(--pg-red-bg); color: var(--pg-red-fg); }
+  .req-jbadge.muted { background: var(--pg-solid); color: var(--pg-muted); }
+  .req-jstat {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12.5px;
+    font-size: 10.5px;
+    color: var(--pg-muted);
+  }
+  .req-jcopy {
+    padding: 2px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--pg-border);
+    background: var(--pg-solid);
+    color: var(--pg-text-soft);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .req-jcopy:hover:not(:disabled) {
+    border-color: var(--pg-accent-border);
+    color: var(--pg-accent-fg);
+  }
+  .req-jcopy:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  .req-jerr {
+    padding: 5px 11px;
+    background: var(--pg-red-bg);
+    border-top: 1px solid var(--pg-red-border);
+    color: var(--pg-red-fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+  }
+
+  .req-textarea {
+    flex: 1;
+    min-height: 100px;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    padding: 11px 14px;
+    border: none;
+    background: transparent;
+    color: var(--pg-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
     line-height: 1.55;
-    resize: vertical;
+    tab-size: 2;
+    resize: none;
+    overflow: auto;
   }
   .req-textarea:focus {
     outline: none;
-    border-color: #3b82f6;
   }
 
   .req-form-tree {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
   }
 
-  .req-param-list,
-  .req-headers {
-    display: flex;
-    flex-direction: column;
+  .req-param-table {
+    border: 1px solid var(--pg-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--pg-solid);
+  }
+  .req-param-head {
+    display: grid;
+    grid-template-columns: minmax(130px, 0.85fr) 54px minmax(150px, 1.2fr) minmax(0, 1fr);
+    align-items: center;
     gap: 8px;
+    padding: 4px 8px;
+    background: var(--pg-panel);
+    border-bottom: 1px solid var(--pg-border);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--pg-muted);
   }
-
   .req-param-row {
     display: grid;
-    grid-template-columns: 200px minmax(0, 1fr);
+    grid-template-columns: minmax(130px, 0.85fr) 54px minmax(150px, 1.2fr) minmax(0, 1fr);
     align-items: center;
-    gap: 10px;
+    gap: 8px;
+    padding: 3px 8px;
+    border-bottom: 1px solid var(--pg-border);
+    transition: background 0.1s ease;
+  }
+  .req-param-row:last-child {
+    border-bottom: none;
+  }
+  .req-param-row:hover {
+    background: var(--pg-hover);
+  }
+  .req-param-row.auto-exact {
+    background: var(--pg-green-bg);
+  }
+  .req-param-row.auto-fuzzy {
+    background: var(--pg-amber-bg);
   }
   .req-param-k {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
+    gap: 5px;
+    font-size: 11.5px;
     font-weight: 600;
+    min-width: 0;
+  }
+  .req-param-k code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .req-param-in {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 1px 6px;
     border-radius: 5px;
     font-size: 10px;
     font-weight: 700;
-    background: var(--pg-panel, #f1f5f9);
-    color: var(--pg-muted, #64748b);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: var(--pg-panel);
+    color: var(--pg-muted);
+  }
+  .req-param-in.is-path {
+    background: var(--pg-blue-bg);
+    color: var(--pg-blue-fg);
+  }
+  .req-param-in.is-query {
+    background: var(--pg-sky-bg);
+    color: var(--pg-sky-fg);
+  }
+  .req-param-desc {
+    font-size: 11px;
+    color: var(--pg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .req-star {
     color: #ef4444;
@@ -541,27 +764,129 @@
     font-weight: 800;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
+  .req-ctx-pill.fuzzy {
+    background: var(--pg-amber-bg);
+    border-color: var(--pg-amber-border);
+    color: var(--pg-amber-fg);
+  }
   .req-input.ctx-filled {
     background: var(--pg-green-bg);
     border-color: var(--pg-green-border);
   }
+  .req-input.ctx-fuzzy {
+    background: var(--pg-amber-bg);
+    border-color: var(--pg-amber-border);
+  }
 
+  .req-pill-btn.sm {
+    padding: 3px 9px;
+    font-size: 11px;
+    border-radius: 6px;
+  }
+
+  .req-hdr-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .req-hdr-meta {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--pg-muted);
+  }
+  .req-hdr-table {
+    border: 1px solid var(--pg-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--pg-solid);
+  }
+  .req-hdr-head {
+    display: grid;
+    grid-template-columns: 28px minmax(140px, 0.8fr) minmax(0, 1.5fr) 28px;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    background: var(--pg-panel);
+    border-bottom: 1px solid var(--pg-border);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--pg-muted);
+  }
   .req-header-row {
     display: grid;
-    grid-template-columns: 20px 1fr 1.5fr auto;
-    gap: 8px;
+    grid-template-columns: 28px minmax(140px, 0.8fr) minmax(0, 1.5fr) 28px;
+    gap: 6px;
     align-items: center;
+    padding: 3px 8px;
+    border-bottom: 1px solid var(--pg-border);
+    transition: background 0.1s ease;
+  }
+  .req-header-row:last-child {
+    border-bottom: none;
+  }
+  .req-header-row:hover {
+    background: var(--pg-hover);
+  }
+  .req-header-row.auto-auth {
+    background: var(--pg-green-bg);
+  }
+  .req-header-row.disabled {
+    opacity: 0.55;
+  }
+  .req-hdr-chk {
+    width: 14px;
+    height: 14px;
+    accent-color: #3b82f6;
+    margin: 0 auto;
+    cursor: pointer;
+  }
+  .req-hdr-input {
+    height: 25px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--pg-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .req-hdr-input:hover {
+    border-color: var(--pg-border);
+    background: var(--pg-bg-soft);
+  }
+  .req-hdr-input:focus {
+    outline: none;
+    border-color: #3b82f6;
+    background: var(--pg-solid);
+  }
+  .req-hdr-del {
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--pg-muted);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    margin: 0 auto;
+  }
+  .req-hdr-del:hover {
+    background: var(--pg-red-bg);
+    color: var(--pg-red-fg);
   }
 
   .req-input {
-    height: 32px;
-    padding: 0 10px;
-    border-radius: 8px;
-    border: 1px solid var(--pg-border, #cbd5e1);
-    background: var(--pg-solid, #ffffff);
-    color: var(--pg-text, #0f172a);
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--pg-border);
+    background: var(--pg-bg-soft);
+    color: var(--pg-text);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    font-size: 11.5px;
     min-width: 0;
   }
   .req-input:focus {

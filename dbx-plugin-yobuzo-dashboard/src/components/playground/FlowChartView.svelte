@@ -4,6 +4,18 @@
 
   let { route = null } = $props();
 
+  let hoveredNodeId = $state("");
+  let lockedNodeId = $state("");
+  let activeNodeId = $derived(lockedNodeId || hoveredNodeId);
+
+  $effect(() => {
+    // Reset pin when switching API routes
+    if (route?.id !== undefined) {
+      lockedNodeId = "";
+      hoveredNodeId = "";
+    }
+  });
+
   let isDark = $state(
     typeof window !== "undefined" &&
       window.matchMedia?.("(prefers-color-scheme: dark)")?.matches,
@@ -97,9 +109,15 @@
     ];
 
     const colActions = [];
+    const colLambdas = [];
+    const colSf = [];
     const tableCrud = {};
     const actionToTables = [];
+    const lambdaEdges = [];
+    const svcNodes = {};
+    const lambdaNodeByFile = new Map();
 
+    // 1. Kotlin Actions lane
     (route.actions || []).forEach((a, idx) => {
       const aId = `act:${idx}`;
       const label = a.action?.match(/\(([^)]+)\)/)?.[1] || String(a.action || "").split("/").pop();
@@ -117,59 +135,17 @@
         title: shortName(label, 26),
         sub: ops.size ? `SQL: ${[...ops].sort().join("/")}` : "直接SQLなし",
         fill: d ? "#1e293b" : "#ffffff",
-        stroke: d ? "#64748b" : "#64748b",
+        stroke: "#64748b",
         textColor: d ? "#f1f5f9" : "#0f172a",
         tooltip: a.action || "",
         cruds: [],
       });
     });
 
-    (route.salesforceCalls || []).forEach((sf, idx) => {
-      const sId = `sf:${idx}`;
-      const lambdaShort = sf.lambdaFile ? sf.lambdaFile.split("/").slice(-2).join("/") : "Lambda";
-      const sfLabel = sf.apexMethod
-        ? `SF:${sf.apexMethod}`
-        : `SF:${String(sf.endpoint || sf.object || "API").split("/").pop()}`;
-      colActions.push({
-        id: sId,
-        title: shortName(sfLabel, 26),
-        sub: shortName(lambdaShort, 26),
-        fill: d ? "#082f49" : "#e0f2fe",
-        stroke: "#0284c7",
-        textColor: d ? "#bae6fd" : "#0c4a6e",
-        tooltip: `${sf.lambdaFile || ""}\n→ ${sf.endpoint || sf.object || ""}`,
-        cruds: [],
-      });
-      (sf.soqls || []).forEach((q) => {
-        if (!q.object) return;
-        const key = `SF:${q.object}`;
-        (tableCrud[key] = tableCrud[key] || new Set()).add("R");
-        actionToTables.push({ fromId: sId, toKey: `tbl:${key}`, crud: "R" });
-      });
-      (sf.dmlOps || []).forEach((d) => {
-        if (!d.object) return;
-        const c = sqlTypeToCrud(d.op);
-        const key = `SF:${d.object}`;
-        (tableCrud[key] = tableCrud[key] || new Set()).add(c);
-        actionToTables.push({ fromId: sId, toKey: `tbl:${key}`, crud: c });
-      });
-      (sf.mutatedObjects || []).forEach((o) => {
-        const key = `SF:${o}`;
-        if (!tableCrud[key]) {
-          tableCrud[key] = new Set(["U"]);
-          actionToTables.push({ fromId: sId, toKey: `tbl:${key}`, crud: "U" });
-        }
-      });
-    });
-
-    const sfLambdaFiles = new Set((route.salesforceCalls || []).map((sf) => sf.lambdaFile).filter(Boolean));
-    const lambdaEdges = [];
-    const svcNodes = {};
-
+    // 2. AWS Lambda lane (from lambdaSummaries AND any salesforceCalls[].lambdaFile)
     (route.lambdaSummaries || []).forEach((lm, idx) => {
-      const lId = `lm:${idx}`;
       const isInboundCaller = (route.appUsages || []).some((u) => u.app === "YOBUZO_AWS" && u.serviceFile === lm.file);
-      if (sfLambdaFiles.has(lm.file) || isInboundCaller) {
+      if (isInboundCaller) {
         (lm.services || []).forEach((svc) => {
           if (svc === "Salesforce" || svc === "MySQL") return;
           const sKey = `AWS:${svc}`;
@@ -183,15 +159,14 @@
             tooltip: `${lm.name} → ${svc}`,
             cruds: [],
           };
-          const fromNode = sfLambdaFiles.has(lm.file)
-            ? `sf:${(route.salesforceCalls || []).findIndex((sf) => sf.lambdaFile === lm.file)}`
-            : "caller:0";
-          lambdaEdges.push({ from: fromNode, to: `svc:${sKey}`, color: "#ff9900" });
+          lambdaEdges.push({ from: "caller:0", to: `svc:${sKey}`, color: "#ff9900" });
         });
         return;
       }
 
-      colActions.push({
+      const lId = `lm:${idx}`;
+      if (lm.file) lambdaNodeByFile.set(lm.file, lId);
+      colLambdas.push({
         id: lId,
         title: `⚡ ${shortName(lm.name, 22)}`,
         sub: shortName((lm.services || []).join(", ") || "Lambda", 26),
@@ -215,9 +190,9 @@
           id: `svc:${sKey}`,
           title: `AWS: ${svc}`,
           sub: lm.name,
-          fill: "#fff7e6",
+          fill: d ? "#2e1a0a" : "#fff7e6",
           stroke: "#ff9900",
-          textColor: "#9a3412",
+          textColor: d ? "#fed7aa" : "#9a3412",
           tooltip: `${lm.name} → ${svc}`,
           cruds: [],
         };
@@ -225,6 +200,76 @@
       });
       if (lm.sendsPush) lambdaEdges.push({ from: lId, to: "eff:push", color: "#9333ea", dashed: true });
       if (lm.sendsEmail) lambdaEdges.push({ from: lId, to: "eff:email", color: "#3b82f6", dashed: true });
+    });
+
+    // 3. Salesforce lane (separated from Lambda!)
+    (route.salesforceCalls || []).forEach((sf, idx) => {
+      const sId = `sf:${idx}`;
+      let fromLambdaId = sf.lambdaFile ? lambdaNodeByFile.get(sf.lambdaFile) : null;
+
+      // Ensure Lambda node exists in Lambda lane when salesforceCalls references a Lambda file
+      if (sf.lambdaFile && !fromLambdaId) {
+        fromLambdaId = `ljsf:${idx}`;
+        lambdaNodeByFile.set(sf.lambdaFile, fromLambdaId);
+        const parts = sf.lambdaFile.split("/").filter(Boolean);
+        const lamName = parts.length >= 2 ? parts[parts.length - 2] : parts[parts.length - 1];
+        const lamSub = parts.length >= 2 ? parts.slice(-2).join("/") : sf.lambdaFile;
+        colLambdas.push({
+          id: fromLambdaId,
+          title: `⚡ ${shortName(lamName, 22)}`,
+          sub: shortName(lamSub, 26),
+          fill: d ? "#2e1a0a" : "#fff7e6",
+          stroke: "#ff9900",
+          textColor: d ? "#fed7aa" : "#9a3412",
+          tooltip: sf.lambdaFile,
+          cruds: [],
+        });
+        lambdaEdges.push({ from: "handler:0", to: fromLambdaId, color: "#ff9900" });
+      }
+
+      const sfLabel = sf.apexMethod
+        ? `SF:${sf.apexMethod}`
+        : `SF:${String(sf.endpoint || sf.object || "API").split("/").pop()}`;
+      const apexSub = sf.apexClass
+        ? sf.apexClass.split("/").pop().replace(/\.cls$/i, "")
+        : sf.httpMethod || "REST API";
+      colSf.push({
+        id: sId,
+        title: shortName(sfLabel, 26),
+        sub: shortName(apexSub, 26),
+        fill: d ? "#082f49" : "#e0f2fe",
+        stroke: "#0284c7",
+        textColor: d ? "#bae6fd" : "#0c4a6e",
+        tooltip: `${sf.lambdaFile ? sf.lambdaFile + "\n→ " : ""}${sf.endpoint || sf.object || ""}`,
+        cruds: [],
+      });
+
+      if (fromLambdaId) {
+        lambdaEdges.push({ from: fromLambdaId, to: sId, color: "#0284c7" });
+      } else {
+        lambdaEdges.push({ from: "handler:0", to: sId, color: "#0284c7" });
+      }
+
+      (sf.soqls || []).forEach((q) => {
+        if (!q.object) return;
+        const key = `SF:${q.object}`;
+        (tableCrud[key] = tableCrud[key] || new Set()).add("R");
+        actionToTables.push({ fromId: sId, toKey: `tbl:${key}`, crud: "R" });
+      });
+      (sf.dmlOps || []).forEach((opItem) => {
+        if (!opItem.object) return;
+        const c = sqlTypeToCrud(opItem.op);
+        const key = `SF:${opItem.object}`;
+        (tableCrud[key] = tableCrud[key] || new Set()).add(c);
+        actionToTables.push({ fromId: sId, toKey: `tbl:${key}`, crud: c });
+      });
+      (sf.mutatedObjects || []).forEach((o) => {
+        const key = `SF:${o}`;
+        if (!tableCrud[key]) {
+          tableCrud[key] = new Set(["U"]);
+          actionToTables.push({ fromId: sId, toKey: `tbl:${key}`, crud: "U" });
+        }
+      });
     });
 
     const awsSvcCrud = {};
@@ -251,10 +296,10 @@
       lambdaEdges.push({ from: "handler:0", to: nodeId, color: edgeColor });
     });
 
-    if (!colActions.length) {
+    if (!colActions.length && !colLambdas.length && !colSf.length) {
       colActions.push({
         id: "act:none",
-        title: "直接 Action / SF なし",
+        title: "直接 Action なし",
         sub: "—",
         fill: d ? "#1e293b" : "#f8fafc",
         stroke: d ? "#475569" : "#cbd5e1",
@@ -320,63 +365,38 @@
       });
     }
 
-    const cols = [
-      { label: "1. 呼出元", nodes: colCallers, w: 138 },
-      { label: "2. API 入口", nodes: colApi, w: 168 },
-      { label: "3. Handler", nodes: colHandler, w: 170 },
-      { label: "4. Action / Lambda / SF", nodes: colActions, w: 180 },
-      { label: "5. データ CRUD / 通知", nodes: colData, w: 186 },
+    const rawCols = [
+      { label: "呼出元", nodes: colCallers, w: 138, always: true },
+      { label: "API 入口", nodes: colApi, w: 168, always: true },
+      { label: "Handler", nodes: colHandler, w: 170, always: true },
+      { label: "Action", nodes: colActions, w: 176, always: colActions.length > 0 },
+      { label: "Lambda", nodes: colLambdas, w: 180, always: colLambdas.length > 0 },
+      { label: "Salesforce", nodes: colSf, w: 180, always: colSf.length > 0 },
+      { label: "データ CRUD / 通知", nodes: colData, w: 186, always: true },
     ];
-    const colGap = 42;
+    const cols = rawCols
+      .filter((c) => c.always)
+      .map((c, idx) => ({ ...c, label: `${idx + 1}. ${c.label}` }));
+    const colGap = 48;
     const nodeH = 44;
     const nodeGap = 12;
-    const padX = 14;
-    const topY = 28;
+    const padX = 16;
+    const headerY = 16;
+    const nodeStartY = 30;
 
-    const maxNodes = Math.max(...cols.map((c) => c.nodes.length));
-    const totalH = Math.max(200, topY + maxNodes * (nodeH + nodeGap) + 12);
-    const totalW = padX * 2 + cols.reduce((s, c) => s + c.w, 0) + colGap * (cols.length - 1);
-
-    const pos = {};
-    let curX = padX;
-    const colHeaders = [];
-    cols.forEach((col) => {
-      colHeaders.push({ x: curX, y: 16, text: col.label });
-      const stackH = col.nodes.length * nodeH + Math.max(0, col.nodes.length - 1) * nodeGap;
-      let curY = topY + Math.max(0, (totalH - topY - 12 - stackH) / 2);
-      col.nodes.forEach((n) => {
-        pos[n.id] = { x: curX, y: curY, w: col.w, h: nodeH, node: n };
-        curY += nodeH + nodeGap;
-      });
-      curX += col.w + colGap;
-    });
-
-    const edges = [];
-    const addEdge = (from, to, color, dashed = false) => {
-      if (!pos[from] || !pos[to]) return;
-      const a = pos[from];
-      const b = pos[to];
-      const x1 = a.x + a.w;
-      const y1 = a.y + a.h / 2;
-      const x2 = b.x;
-      const y2 = b.y + b.h / 2;
-      const mx = (x1 + x2) / 2;
-      edges.push({
-        id: `${from}->${to}-${edges.length}`,
-        d: `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`,
-        color,
-        dashed,
-      });
+    // Collect raw edges first so we know how many cross-lane routing channels we need
+    const rawEdges = [];
+    const pushRawEdge = (from, to, color, dashed = false) => {
+      rawEdges.push({ from, to, color, dashed });
     };
-
-    colCallers.forEach((c) => addEdge(c.id, "api:0", "#6366f1"));
-    addEdge("api:0", "handler:0", "#2563eb");
+    colCallers.forEach((c) => pushRawEdge(c.id, "api:0", "#6366f1"));
+    pushRawEdge("api:0", "handler:0", "#2563eb");
     colActions.forEach((a) => {
       if (a.id.startsWith("lm:")) return;
       const color = a.id.startsWith("sf:") ? "#0284c7" : "#475569";
-      addEdge("handler:0", a.id, color);
+      pushRawEdge("handler:0", a.id, color);
     });
-    lambdaEdges.forEach((le) => addEdge(le.from, le.to, le.color, Boolean(le.dashed)));
+    lambdaEdges.forEach((le) => pushRawEdge(le.from, le.to, le.color, Boolean(le.dashed)));
 
     const edgeMap = new Map();
     actionToTables.forEach(({ fromId, toKey, crud }) => {
@@ -387,19 +407,189 @@
     });
     edgeMap.forEach(({ fromId, toKey, crud }) => {
       const color = crud === "D" ? "#dc2626" : crud === "U" ? "#ea580c" : crud === "C" ? "#2563eb" : "#16a34a";
-      addEdge(fromId, toKey, color);
+      pushRawEdge(fromId, toKey, color);
+    });
+    if (route.sendsEmail) pushRawEdge("handler:0", "eff:email", "#3b82f6", true);
+    if (route.sendsPush) pushRawEdge("handler:0", "eff:push", "#9333ea", true);
+
+    const maxNodes = Math.max(...cols.map((c) => c.nodes.length));
+    const stackAreaH = Math.max(168, maxNodes * (nodeH + nodeGap) - nodeGap);
+
+    // Reserve clean top/bottom channels for cross-lane orthogonal detours
+    const tempColIdx = {};
+    cols.forEach((col, ci) => col.nodes.forEach((n) => (tempColIdx[n.id] = ci)));
+    const crossEdgesCount = rawEdges.filter(
+      (e) =>
+        tempColIdx[e.from] !== undefined &&
+        tempColIdx[e.to] !== undefined &&
+        tempColIdx[e.to] - tempColIdx[e.from] > 1,
+    ).length;
+    const laneStep = 10;
+    const topChannelCap = Math.ceil(crossEdgesCount / 2);
+    const botChannelCap = Math.floor(crossEdgesCount / 2) + (crossEdgesCount > 0 ? 1 : 0);
+    const topChannelH = topChannelCap > 0 ? topChannelCap * laneStep + 10 : 0;
+    const botChannelH = botChannelCap > 0 ? botChannelCap * laneStep + 14 : 16;
+
+    const topY = nodeStartY + topChannelH;
+    const totalH = topY + stackAreaH + botChannelH;
+    const totalW = padX * 2 + cols.reduce((s, c) => s + c.w, 0) + colGap * (cols.length - 1);
+
+    const pos = {};
+    let curX = padX;
+    const colHeaders = [];
+    const laneDividers = [];
+    cols.forEach((col, ci) => {
+      colHeaders.push({ x: curX, y: headerY, text: col.label });
+      const stackH = col.nodes.length * nodeH + Math.max(0, col.nodes.length - 1) * nodeGap;
+      let curY = topY + Math.max(0, (stackAreaH - stackH) / 2);
+      col.nodes.forEach((n) => {
+        pos[n.id] = { x: curX, y: curY, w: col.w, h: nodeH, node: n, colIdx: ci };
+        curY += nodeH + nodeGap;
+      });
+      if (ci < cols.length - 1) {
+        laneDividers.push(curX + col.w + colGap / 2);
+      }
+      curX += col.w + colGap;
     });
 
-    if (route.sendsEmail) addEdge("handler:0", "eff:email", "#3b82f6", true);
-    if (route.sendsPush) addEdge("handler:0", "eff:push", "#9333ea", true);
+    // Helper: check if a straight band crosses any intermediate column's node box
+    const midYCenter = topY + stackAreaH / 2;
+    let topSlot = 0;
+    let botSlot = 0;
+
+    function buildRoundedOrthPath(points, r = 7) {
+      if (points.length < 2) return "";
+      let dStr = `M ${points[0][0]} ${points[0][1]}`;
+      for (let i = 1; i < points.length - 1; i++) {
+        const [x0, y0] = points[i - 1];
+        const [x1, y1] = points[i];
+        const [x2, y2] = points[i + 1];
+        const len1 = Math.hypot(x1 - x0, y1 - y0);
+        const len2 = Math.hypot(x2 - x1, y2 - y1);
+        const rad = Math.min(r, len1 / 2, len2 / 2);
+        const ax = x1 - ((x1 - x0) / (len1 || 1)) * rad;
+        const ay = y1 - ((y1 - y0) / (len1 || 1)) * rad;
+        const bx = x1 + ((x2 - x1) / (len2 || 1)) * rad;
+        const by = y1 + ((y2 - y1) / (len2 || 1)) * rad;
+        dStr += ` L ${ax} ${ay} Q ${x1} ${y1} ${bx} ${by}`;
+      }
+      const last = points[points.length - 1];
+      dStr += ` L ${last[0]} ${last[1]}`;
+      return dStr;
+    }
+
+    const edges = [];
+    rawEdges.forEach((re) => {
+      const a = pos[re.from];
+      const b = pos[re.to];
+      if (!a || !b) return;
+      const x1 = a.x + a.w;
+      const y1 = a.y + a.h / 2;
+      const x2 = b.x;
+      const y2 = b.y + b.h / 2;
+      const span = b.colIdx - a.colIdx;
+
+      let dPath = "";
+      let isCross = false;
+      if (span <= 1) {
+        const mx = (x1 + x2) / 2;
+        dPath = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+      } else {
+        // Cross-lane edge: route cleanly through top or bottom blank bus channel (never behind nodes!)
+        isCross = true;
+        const avgY = (y1 + y2) / 2;
+        const useTop = avgY < midYCenter;
+        let busY;
+        let exitX;
+        let enterX;
+        if (useTop) {
+          const slot = topSlot++;
+          busY = nodeStartY + 6 + slot * laneStep;
+          const stubOff = 10 + (slot % 3) * 6;
+          exitX = x1 + stubOff;
+          enterX = x2 - stubOff;
+        } else {
+          const slot = botSlot++;
+          busY = topY + stackAreaH + 10 + slot * laneStep;
+          const stubOff = 10 + (slot % 3) * 6;
+          exitX = x1 + stubOff;
+          enterX = x2 - stubOff;
+        }
+        dPath = buildRoundedOrthPath(
+          [
+            [x1, y1],
+            [exitX, y1],
+            [exitX, busY],
+            [enterX, busY],
+            [enterX, y2],
+            [x2, y2],
+          ],
+          7,
+        );
+      }
+
+      edges.push({
+        id: `${re.from}->${re.to}-${edges.length}`,
+        from: re.from,
+        to: re.to,
+        d: dPath,
+        color: re.color,
+        dashed: Boolean(re.dashed),
+        isCross,
+      });
+    });
 
     return {
       totalW,
       totalH,
       colHeaders,
+      laneDividers,
       nodes: Object.values(pos),
       edges,
     };
+  });
+
+  // Compute full upstream + downstream lineage for hover/click highlighting
+  let lineage = $derived.by(() => {
+    if (!graph || !activeNodeId) return null;
+    const nodeIds = new Set([activeNodeId]);
+    const edgeIds = new Set();
+
+    // Upstream BFS
+    const qUp = [activeNodeId];
+    const seenUp = new Set([activeNodeId]);
+    while (qUp.length > 0) {
+      const cur = qUp.shift();
+      for (const e of graph.edges) {
+        if (e.to === cur) {
+          edgeIds.add(e.id);
+          nodeIds.add(e.from);
+          if (!seenUp.has(e.from)) {
+            seenUp.add(e.from);
+            qUp.push(e.from);
+          }
+        }
+      }
+    }
+
+    // Downstream BFS
+    const qDown = [activeNodeId];
+    const seenDown = new Set([activeNodeId]);
+    while (qDown.length > 0) {
+      const cur = qDown.shift();
+      for (const e of graph.edges) {
+        if (e.from === cur) {
+          edgeIds.add(e.id);
+          nodeIds.add(e.to);
+          if (!seenDown.has(e.to)) {
+            seenDown.add(e.to);
+            qDown.push(e.to);
+          }
+        }
+      }
+    }
+
+    return { nodeIds, edgeIds };
   });
 </script>
 
@@ -409,16 +599,23 @@
     <span class="leg-item"><span class="leg-pill r">R</span> SELECT/SOQL</span>
     <span class="leg-item"><span class="leg-pill u">U</span> UPDATE</span>
     <span class="leg-item"><span class="leg-pill d">D</span> DELETE</span>
+    <span class="leg-hint">ノードをホバー／クリックで上下流をハイライト</span>
+    {#if lockedNodeId}
+      <button type="button" class="leg-clear" onclick={() => (lockedNodeId = "")}>選択解除</button>
+    {/if}
   </div>
 
   {#if graph}
     <div class="flow-scroll">
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
       <svg
         class="flow-svg"
         width={graph.totalW}
         height={graph.totalH}
         viewBox={`0 0 ${graph.totalW} ${graph.totalH}`}
         xmlns="http://www.w3.org/2000/svg"
+        onclick={() => (lockedNodeId = "")}
       >
         <defs>
           <marker
@@ -434,22 +631,55 @@
           </marker>
         </defs>
 
+        {#each graph.laneDividers as dx (dx)}
+          <line
+            class="flow-lane-divider"
+            x1={dx}
+            y1={4}
+            x2={dx}
+            y2={graph.totalH - 4}
+          />
+        {/each}
+
         {#each graph.colHeaders as h (h.text)}
           <text class="flow-col-label" x={h.x} y={h.y}>{h.text}</text>
         {/each}
 
+        <!-- Base edge layer -->
         {#each graph.edges as e (e.id)}
-          <path
-            class="flow-edge"
-            d={e.d}
-            stroke={e.color}
-            stroke-dasharray={e.dashed ? "4 3" : undefined}
-            marker-end="url(#pg-flow-arr)"
-          />
+          {@const isActive = lineage ? lineage.edgeIds.has(e.id) : false}
+          {@const isDimmed = lineage ? !isActive : false}
+          {#if !isActive}
+            <path
+              class="flow-edge"
+              class:dimmed={isDimmed}
+              d={e.d}
+              stroke={e.color}
+              stroke-dasharray={e.dashed ? "4 3" : undefined}
+              marker-end="url(#pg-flow-arr)"
+            />
+          {/if}
         {/each}
 
+        <!-- Nodes layer -->
         {#each graph.nodes as item (item.node.id)}
-          <g class="flow-node">
+          {@const isSelected = lockedNodeId === item.node.id}
+          {@const isActive = lineage ? lineage.nodeIds.has(item.node.id) : false}
+          {@const isDimmed = lineage ? !isActive : false}
+          <g
+            class="flow-node"
+            class:dimmed={isDimmed}
+            class:highlighted={isActive}
+            class:selected={isSelected}
+            onmouseenter={() => (hoveredNodeId = item.node.id)}
+            onmouseleave={() => {
+              if (hoveredNodeId === item.node.id) hoveredNodeId = "";
+            }}
+            onclick={(ev) => {
+              ev.stopPropagation();
+              lockedNodeId = lockedNodeId === item.node.id ? "" : item.node.id;
+            }}
+          >
             <title>{item.node.tooltip || item.node.title}</title>
             <rect
               x={item.x}
@@ -459,13 +689,13 @@
               rx="8"
               fill={item.node.fill}
               stroke={item.node.stroke}
-              stroke-width="1.3"
+              stroke-width={isSelected ? "2.4" : isActive ? "2" : "1.3"}
             />
             <text x={item.x + 9} y={item.y + 18} font-size="11" font-weight="700" fill={item.node.textColor}>
               {item.node.title}
             </text>
             {#if item.node.sub}
-              <text x={item.x + 9} y={item.y + 33} font-size="10" fill="#64748b">
+              <text x={item.x + 9} y={item.y + 33} font-size="10" fill={isDark ? "#94a3b8" : "#64748b"}>
                 {item.node.sub}
               </text>
             {/if}
@@ -498,6 +728,21 @@
             {/each}
           </g>
         {/each}
+
+        <!-- Highlighted active edges rendered on TOP so nothing ever hides them -->
+        {#if lineage}
+          {#each graph.edges as e (e.id)}
+            {#if lineage.edgeIds.has(e.id)}
+              <path
+                class="flow-edge active-edge"
+                d={e.d}
+                stroke={e.color}
+                stroke-dasharray={e.dashed ? "4 3" : undefined}
+                marker-end="url(#pg-flow-arr)"
+              />
+            {/if}
+          {/each}
+        {/if}
       </svg>
     </div>
   {/if}
@@ -564,13 +809,54 @@
     fill: var(--pg-muted, #64748b);
   }
 
+  .flow-lane-divider {
+    stroke: var(--pg-divider, #cbd5e1);
+    stroke-width: 1;
+    stroke-dasharray: 4 4;
+    opacity: 0.5;
+  }
+
+  .leg-hint {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--pg-muted);
+  }
+  .leg-clear {
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--pg-accent-border);
+    background: var(--pg-accent-soft);
+    color: var(--pg-accent-fg);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
   .flow-edge {
     fill: none;
     stroke-width: 1.6;
-    opacity: 0.85;
+    opacity: 0.78;
+    transition: opacity 0.14s ease, stroke-width 0.14s ease;
+    pointer-events: none;
+  }
+  .flow-edge.dimmed {
+    opacity: 0.12;
+  }
+  .flow-edge.active-edge {
+    stroke-width: 2.5;
+    opacity: 1;
   }
 
   .flow-node {
-    cursor: default;
+    cursor: pointer;
+    transition: opacity 0.14s ease;
+  }
+  .flow-node.dimmed {
+    opacity: 0.18;
+  }
+  .flow-node.highlighted,
+  .flow-node.selected {
+    opacity: 1;
   }
 </style>

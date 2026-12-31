@@ -1,11 +1,15 @@
 <script>
   import { getMethodColor } from "../../lib/playground/icons.js";
+  import { extractFromResponse, flattenAllJsonLeaves } from "../../lib/playground/contextEngine.js";
 
   let { store, onClose, onNotify } = $props();
 
   let tab = $state("context"); // context | history
   let newKey = $state("");
   let newVal = $state("");
+  let pasteOpen = $state(false);
+  let pasteText = $state("");
+  let pasteMode = $state("all"); // "key" | "all"
 
   let ctxEntries = $derived(Object.entries(store.activeContext || {}));
   let scopeLabel = $derived.by(() => {
@@ -13,11 +17,60 @@
     return `${appShort} · ${store.envId || "local"}`;
   });
 
+  let pastePreview = $derived.by(() => {
+    const raw = pasteText.trim();
+    if (!raw) return { valid: false, empty: true, count: 0, parsed: null, err: "" };
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") {
+        return { valid: false, empty: false, count: 0, parsed: null, err: "JSON オブジェクトまたは配列を入力してください" };
+      }
+      const data =
+        pasteMode === "all"
+          ? flattenAllJsonLeaves(parsed)
+          : extractFromResponse(parsed).extracted;
+      return { valid: true, empty: false, count: Object.keys(data).length, parsed, err: "" };
+    } catch (e) {
+      return { valid: false, empty: false, count: 0, parsed: null, err: String(e?.message || e) };
+    }
+  });
+
   function addCtx() {
     if (!newKey.trim()) return;
     store.setContextValue(newKey.trim(), newVal, "手動");
     newKey = "";
     newVal = "";
+  }
+
+  const API_SRC_COLORS = ["#10b981", "#0ea5e9", "#f59e0b", "#ec4899", "#6366f1", "#14b8a6"];
+
+  function hashStr(s) {
+    let h = 0;
+    for (let i = 0; i < s.length; i++) {
+      h = (h * 31 + s.charCodeAt(i)) | 0;
+    }
+    return Math.abs(h);
+  }
+
+  function sourceAccentColor(src) {
+    const s = String(src || "").trim();
+    if (!s) return "var(--pg-muted, #64748b)";
+    if (s === "手動") return "#3b82f6";
+    if (s === "JSON貼付") return "#8b5cf6";
+    if (s === "レスポンス手動抽出") return "#06b6d4";
+    return API_SRC_COLORS[hashStr(s) % API_SRC_COLORS.length];
+  }
+
+  function applyJsonPaste() {
+    if (!pastePreview.valid || !pastePreview.parsed) return;
+    const res = store.importJsonToContext(pastePreview.parsed, pasteMode);
+    if (res.count > 0) {
+      onNotify?.(`JSON から ${res.count} 件の変数をコンテキストへ展開しました`, "success");
+      pasteText = "";
+      pasteOpen = false;
+    } else {
+      onNotify?.("抽出できる項目が見つかりませんでした（「全項目」をお試しください）", "info");
+    }
   }
 </script>
 
@@ -35,8 +88,73 @@
     <div class="pg-drawer-body">
       <div class="pg-scope-bar">
         <span class="pg-scope-txt">スコープ: <strong>{scopeLabel}</strong></span>
-        <button type="button" class="pg-clear-btn" onclick={() => store.clearContextScope()}>クリア</button>
+        <div class="pg-scope-actions">
+          <button
+            type="button"
+            class="pg-paste-toggle"
+            class:active={pasteOpen}
+            onclick={() => (pasteOpen = !pasteOpen)}
+          >
+            JSON 貼付
+          </button>
+          <button type="button" class="pg-clear-btn" onclick={() => store.clearContextScope()}>クリア</button>
+        </div>
       </div>
+
+      <div class="pg-sim-row">
+        <span class="pg-sim-lbl">自動補完の類似度</span>
+        <select
+          class="pg-sim-select"
+          value={String(store.similarityThreshold)}
+          onchange={(e) => store.setSimilarityThreshold(e.currentTarget.value)}
+        >
+          <option value="0.99">厳格 (完全一致のみ)</option>
+          <option value="0.78">標準 (0.78 推奨)</option>
+          <option value="0.65">緩め (0.65)</option>
+        </select>
+      </div>
+
+      {#if pasteOpen}
+        <div class="pg-paste-box">
+          <div class="pg-paste-head">
+            <div class="pg-paste-seg">
+              <button type="button" class:active={pasteMode === "key"} onclick={() => (pasteMode = "key")}>
+                キー項目
+              </button>
+              <button type="button" class:active={pasteMode === "all"} onclick={() => (pasteMode = "all")}>
+                全項目
+              </button>
+            </div>
+            <button type="button" class="pg-paste-x" onclick={() => (pasteOpen = false)}>×</button>
+          </div>
+          <textarea
+            class="pg-paste-textarea"
+            placeholder={'{"token": "...", "user": {"email": "..."}}'}
+            bind:value={pasteText}
+            spellcheck="false"
+          ></textarea>
+          {#if !pastePreview.empty && !pastePreview.valid}
+            <div class="pg-paste-err">⚠ {pastePreview.err}</div>
+          {/if}
+          <div class="pg-paste-foot">
+            <span class="pg-paste-cnt">
+              {#if pastePreview.valid}
+                {pastePreview.count} 件を展開可能
+              {:else}
+                JSON を貼り付けて展開
+              {/if}
+            </span>
+            <button
+              type="button"
+              class="pg-paste-apply"
+              disabled={!pastePreview.valid || pastePreview.count === 0}
+              onclick={applyJsonPaste}
+            >
+              展開して追加
+            </button>
+          </div>
+        </div>
+      {/if}
 
       <div class="pg-add-row">
         <input type="text" placeholder="変数名 (例: orderId)" bind:value={newKey} />
@@ -48,10 +166,17 @@
         />
       </div>
 
+      <div class="pg-src-legend">
+        <span class="pg-sl-item"><i style:background="#3b82f6"></i>手動</span>
+        <span class="pg-sl-item"><i style:background="#8b5cf6"></i>JSON貼付</span>
+        <span class="pg-sl-item"><i style:background="#06b6d4"></i>手動抽出</span>
+        <span class="pg-sl-item"><i style:background="#10b981"></i>API抽出</span>
+      </div>
+
       <div class="pg-ctx-list">
         {#each ctxEntries as [k, v] (k)}
           {@const src = store.activeContextMeta?.[k]}
-          <div class="pg-ctx-card">
+          <div class="pg-ctx-card" style:--src-color={sourceAccentColor(src)}>
             <div class="pg-ctx-top">
               <span class="pg-ctx-k">{k}</span>
               <button type="button" class="pg-ctx-del" onclick={() => store.deleteContextKey(k)}>削除</button>
@@ -179,6 +304,143 @@
     gap: 8px;
   }
 
+  .pg-scope-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .pg-paste-toggle {
+    padding: 3px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--pg-accent-border);
+    background: var(--pg-solid);
+    color: var(--pg-accent-fg);
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .pg-paste-toggle.active,
+  .pg-paste-toggle:hover {
+    background: var(--pg-accent-soft);
+  }
+
+  .pg-sim-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--pg-muted);
+  }
+  .pg-sim-lbl {
+    font-weight: 600;
+  }
+  .pg-sim-select {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid var(--pg-border);
+    background: var(--pg-solid);
+    color: var(--pg-text);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .pg-paste-box {
+    border-radius: 10px;
+    border: 1px solid var(--pg-accent-border);
+    background: var(--pg-solid);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pg-paste-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .pg-paste-seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--pg-panel);
+    border: 1px solid var(--pg-border);
+    gap: 2px;
+  }
+  .pg-paste-seg button {
+    border: none;
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: transparent;
+    color: var(--pg-muted);
+    cursor: pointer;
+  }
+  .pg-paste-seg button.active {
+    background: var(--pg-solid);
+    color: var(--pg-accent-fg);
+  }
+  .pg-paste-x {
+    border: none;
+    background: transparent;
+    color: var(--pg-muted);
+    font-size: 15px;
+    cursor: pointer;
+    line-height: 1;
+  }
+  .pg-paste-textarea {
+    width: 100%;
+    min-height: 92px;
+    box-sizing: border-box;
+    padding: 7px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--pg-border);
+    background: var(--pg-bg-soft);
+    color: var(--pg-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    resize: vertical;
+  }
+  .pg-paste-textarea:focus {
+    outline: none;
+    border-color: #3b82f6;
+  }
+  .pg-paste-err {
+    font-size: 10.5px;
+    color: var(--pg-red-fg);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .pg-paste-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pg-paste-cnt {
+    font-size: 10.5px;
+    color: var(--pg-muted);
+  }
+  .pg-paste-apply {
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid #2563eb;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .pg-paste-apply:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
   .pg-scope-txt {
     font-size: 11.5px;
     color: var(--pg-muted, #64748b);
@@ -229,14 +491,36 @@
     gap: 8px;
   }
 
+  .pg-src-legend {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 9px;
+    font-size: 10px;
+    color: var(--pg-muted);
+    padding: 0 2px;
+  }
+  .pg-sl-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pg-sl-item i {
+    display: inline-block;
+    width: 3px;
+    height: 10px;
+    border-radius: 2px;
+  }
+
   .pg-ctx-card {
     background: var(--pg-solid, #ffffff);
     border: 1px solid var(--pg-border, #e2e8f0);
-    border-radius: 10px;
-    padding: 9px 11px;
+    border-left: 3px solid var(--src-color, #64748b);
+    border-radius: 9px;
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   }
 

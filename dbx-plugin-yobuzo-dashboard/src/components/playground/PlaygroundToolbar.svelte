@@ -1,5 +1,6 @@
 <script>
   import { ENV_PRESETS } from "../../lib/playground/store.svelte.js";
+  import ServiceBrandIcon from "../ServiceBrandIcon.svelte";
 
   let {
     store,
@@ -36,8 +37,8 @@
 
 <header class="pg-topbar">
   <div class="pg-brand">
-    <span class="pg-brand-dot"></span>
-    <strong>Yobuzo API Playground</strong>
+    <ServiceBrandIcon type="api_playground" size={20} />
+    <strong>API Playground</strong>
     <span class="pg-meta-badge" title={store.catalogPath || store.catalogSource || ""}>
       {#if totalRoutes > 0}
         {totalRoutes} API · {mappedRoutes} 連携済

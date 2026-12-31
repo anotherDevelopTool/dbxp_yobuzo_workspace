@@ -44,6 +44,15 @@ export function getRouteSfObjects(route) {
   for (const c of route?.salesforceCalls || []) {
     if (c?.object) set.add(String(c.object));
     if (c?.sobject) set.add(String(c.sobject));
+    for (const q of c?.soqls || []) {
+      if (q?.object) set.add(String(q.object));
+    }
+    for (const d of c?.dmlOps || []) {
+      if (d?.object) set.add(String(d.object));
+    }
+    for (const m of c?.mutatedObjects || []) {
+      if (m) set.add(String(m));
+    }
   }
   return [...set].sort();
 }
@@ -121,8 +130,9 @@ export function matchesSearch(route, query) {
     route.operationId,
     route.handler,
     ...(route.tags || []),
-    ...(route.tables || []),
-    ...(route.salesforceCalls || []).map((c) => c?.object || c?.sobject || ""),
+    ...getRouteDbTables(route),
+    ...getRouteSfObjects(route),
+    ...(route.salesforceCalls || []).flatMap((c) => [c?.endpoint || "", c?.apexClass || "", c?.apexMethod || ""]),
     ...(route.lambdaSummaries || []).map((l) => l?.name || ""),
   ]
     .filter(Boolean)
