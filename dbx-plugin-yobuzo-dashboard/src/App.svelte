@@ -5,6 +5,7 @@
   import ServiceBrandIcon from "./components/ServiceBrandIcon.svelte";
   import AwsSsoSection from "./components/AwsSsoSection.svelte";
   import AwsMonitorPage from "./components/monitor/AwsMonitorPage.svelte";
+  import ApiPlaygroundPage from "./components/playground/ApiPlaygroundPage.svelte";
   import ConfigModal from "./components/ConfigModal.svelte";
   import FirebaseSection from "./components/FirebaseSection.svelte";
   import QrSection from "./components/QrSection.svelte";
@@ -41,6 +42,8 @@
 
   let firebaseEnvs = $state([]);
   let firebaseLoading = $state(false);
+  let playgroundMounted = $state(false);
+  let playgroundCatalogRoutes = $state(null);
 
   let configModalOpen = $state(false);
   let configSaving = $state(false);
@@ -814,6 +817,7 @@
   async function switchPage(next) {
     if (next === activePage) return;
     activePage = next;
+    if (next === "playground") playgroundMounted = true;
     updateHostTitle();
     if (next === "aws" && !awsLoaded) {
       awsLoaded = true;
@@ -1118,6 +1122,19 @@
         <ServiceBrandIcon type="qr" size={16} />
         <span class="area-badge">6</span>
       </button>
+      <button
+        type="button"
+        class="area-tab area-tab-icon"
+        class:active={activePage === "playground"}
+        onclick={() => switchPage("playground")}
+        title="API Playground"
+        aria-label="API Playground"
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+        </svg>
+        <span class="area-badge">API</span>
+      </button>
     </div>
 
     <div class="dock-sep"></div>
@@ -1155,6 +1172,7 @@
         session={ms}
         profileStatus={awsProfiles.find((p) => p.name === ms.profile) || null}
         {ssmTunnels}
+        apiCatalogRoutes={playgroundCatalogRoutes}
         {invoke}
         onBackToSso={() => switchPage("aws")}
         onCopyText={copyText}
@@ -1163,7 +1181,23 @@
     </div>
   {/each}
 
-  {#if activePage !== "aws_monitor"}
+  {#if playgroundMounted || activePage === "playground"}
+    <div
+      class="playground-full-wrap"
+      style="display: {activePage === 'playground' ? 'block' : 'none'}"
+    >
+      <ApiPlaygroundPage
+        invokeFn={invoke}
+        {ssmTunnels}
+        onCatalogUpdated={(nextRoutes) => {
+          playgroundCatalogRoutes = nextRoutes;
+        }}
+        onNotify={(msg, kind) => showToast(msg, kind)}
+      />
+    </div>
+  {/if}
+
+  {#if activePage !== "aws_monitor" && activePage !== "playground"}
   <main
     class="dashboard-grid"
     style="--grid-cols: {config.layout?.columns || 12}; --grid-gap: {config.layout?.gap || 16}px;"

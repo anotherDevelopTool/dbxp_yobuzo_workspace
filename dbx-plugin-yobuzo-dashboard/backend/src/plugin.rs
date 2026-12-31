@@ -7,6 +7,7 @@ use crate::firebase;
 use crate::monitor::{
     self, ApiLogsStatsRequest, LambdaOverviewRequest, LogsQueryRequest, MetricQuerySpec,
 };
+use crate::playground;
 use crate::proxy::ProxyManager;
 use crate::salesforce;
 use crate::scope::{ConnectionScope, ScopeStore};
@@ -586,6 +587,14 @@ impl PluginHandler for DashboardPlugin {
             }
             "dashboard/monitor/public-ip" => Ok(monitor::fetch_public_ip()),
             "dashboard/monitor/api-catalog" => {
+                // Prefer Playground's latest dynamically regenerated catalog when present
+                if let Some((source, path, routes)) = playground::load_catalog_routes_for_monitor() {
+                    return Ok(json!({
+                        "source": source,
+                        "path": path,
+                        "routes": routes,
+                    }));
+                }
                 let loaded = config::load_config()?;
                 let raw_path = loaded.config.settings.api_catalog_path.trim();
                 if raw_path.is_empty() {
@@ -647,6 +656,10 @@ impl PluginHandler for DashboardPlugin {
                     "config": loaded.config,
                 }))
             }
+            "dashboard/playground/catalog/get" => playground::get_catalog(),
+            "dashboard/playground/paths/get" => playground::get_paths(),
+            "dashboard/playground/regenerate" => playground::regenerate(&params),
+            "dashboard/playground/proxy" => playground::proxy_request(&params),
             "mcp/tools" => Ok(crate::mcp::mcp_tools()),
             "mcp/call" => Ok(crate::mcp::mcp_call(self, &params)),
             _ => Err(PluginError::method_not_found(method)),

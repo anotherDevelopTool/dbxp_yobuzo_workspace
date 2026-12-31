@@ -16,6 +16,7 @@
     session,
     profileStatus = null,
     ssmTunnels = [],
+    apiCatalogRoutes = null,
     invoke,
     onBackToSso,
     onCopyText,
@@ -24,6 +25,12 @@
 
   let catalog = $state({ ecs: [], rds: [], ec2: [], logGroups: [], errors: {} });
   let lookupApiMeta = $state(defaultLookupApiMeta);
+
+  $effect(() => {
+    if (Array.isArray(apiCatalogRoutes) && apiCatalogRoutes.length > 0) {
+      lookupApiMeta = createApiCatalogMatcher(apiCatalogRoutes);
+    }
+  });
   let catalogLoading = $state(false);
   let widgets = $state([]);
   let resizingWidgetId = $state("");

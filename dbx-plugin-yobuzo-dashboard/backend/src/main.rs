@@ -4,6 +4,7 @@ mod config;
 mod firebase;
 mod mcp;
 mod monitor;
+mod playground;
 mod plugin;
 mod process_util;
 mod proxy;

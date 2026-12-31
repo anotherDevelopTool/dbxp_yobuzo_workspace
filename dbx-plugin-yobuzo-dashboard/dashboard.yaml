@@ -286,3 +286,15 @@ monitorBoards:
       config:
         connectionId: ''
         connectionName: ''
+playground:
+  scriptPath: \\?\C:\Users\xujingjiang\Documents\dbxp_yobuzo_workspace\dbx-plugin-yobuzo-dashboard\assets\scripts\generate_api_catalog.py
+  catalogPath: ''
+  paths:
+    serverRoot: C:\workspace\Yobuzou\github\YOBUZO_SERVER
+    plusRoot: C:\workspace\Yobuzou\github\YOBUZO_PLUS
+    appRoot: C:\workspace\Yobuzou\github\YOBUZO_APP
+    adminRoot: C:\workspace\Yobuzou\github\YOBUZO_ADMIN
+    deskRoot: C:\workspace\Yobuzou\github\YOBUZO_DESK
+    userRoot: C:\workspace\Yobuzou\github\YOBUZO_USER
+    awsRoot: C:\workspace\Yobuzou\github\YOBUZO_AWS
+    sfRoot: C:\workspace\Yobuzou\github\888-itforce-office

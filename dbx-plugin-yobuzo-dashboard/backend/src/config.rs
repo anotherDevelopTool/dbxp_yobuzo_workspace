@@ -21,6 +21,40 @@ pub struct DashboardConfig {
     pub presets: PresetsConfig,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub monitor_boards: BTreeMap<String, MonitorBoardConfig>,
+    #[serde(default)]
+    pub playground: PlaygroundConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaygroundConfig {
+    #[serde(default)]
+    pub script_path: String,
+    #[serde(default)]
+    pub catalog_path: String,
+    #[serde(default)]
+    pub paths: PlaygroundPathsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaygroundPathsConfig {
+    #[serde(default)]
+    pub server_root: String,
+    #[serde(default)]
+    pub plus_root: String,
+    #[serde(default)]
+    pub app_root: String,
+    #[serde(default)]
+    pub admin_root: String,
+    #[serde(default)]
+    pub desk_root: String,
+    #[serde(default)]
+    pub user_root: String,
+    #[serde(default)]
+    pub aws_root: String,
+    #[serde(default)]
+    pub sf_root: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -437,6 +471,16 @@ pub fn save_monitor_board(
         .config
         .monitor_boards
         .insert(profile.to_string(), board);
+    let serialized = serde_yaml::to_string(&loaded.config)
+        .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
+    save_raw_config(&serialized)
+}
+
+pub fn save_playground_config(
+    pg: PlaygroundConfig,
+) -> Result<ConfigLoadResult, PluginError> {
+    let mut loaded = load_config()?;
+    loaded.config.playground = pg;
     let serialized = serde_yaml::to_string(&loaded.config)
         .map_err(|err| PluginError::new(-32000, format!("序列化 YAML 失败: {err}")))?;
     save_raw_config(&serialized)
