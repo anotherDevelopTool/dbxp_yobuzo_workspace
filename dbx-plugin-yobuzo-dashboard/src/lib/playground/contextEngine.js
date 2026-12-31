@@ -252,7 +252,12 @@ export function lookupContextEntry(
       matchType === "exact"
         ? `コンテキスト:${k}${meta}`
         : `コンテキスト:${k} (${pct}%)${meta}`;
-    return { value: v, source: label, score, matchType, matchedKey: k };
+    const multi = options?.multiCtx?.[k];
+    const candidates =
+      Array.isArray(multi) && multi.length > 0
+        ? multi
+        : [{ id: k, key: k, value: v, source: ctxMeta?.[k] || "" }];
+    return { value: v, source: label, score, matchType, matchedKey: k, candidates };
   };
 
   // Tier 1a: Exact dotted field path match
@@ -402,7 +407,7 @@ export function fillObjectFromContext(
   obj,
   schema,
   ctxObj,
-  { routePath = "", prefix = "", hintsMap = {}, ctxMeta = {}, threshold = 0.78 } = {},
+  { routePath = "", prefix = "", hintsMap = {}, ctxMeta = {}, threshold = 0.78, multiCtx = null } = {},
 ) {
   if (!obj || typeof obj !== "object") return obj;
   if (Array.isArray(obj)) {
@@ -413,6 +418,7 @@ export function fillObjectFromContext(
         hintsMap,
         ctxMeta,
         threshold,
+        multiCtx,
       }),
     );
   }
@@ -429,12 +435,14 @@ export function fillObjectFromContext(
         hintsMap,
         ctxMeta,
         threshold,
+        multiCtx,
       });
     } else {
       const hit = lookupContextEntry(key, ctxObj, routePath, curPath, ctxMeta, {
         threshold,
         schema: propSchema,
         templateVal: cur,
+        multiCtx,
       });
       if (hit) {
         out[key] = coerceLike(hit.value, propSchema, cur);
@@ -443,6 +451,7 @@ export function fillObjectFromContext(
           score: hit.score,
           matchType: hit.matchType,
           matchedKey: hit.matchedKey,
+          candidates: hit.candidates,
         };
       } else {
         out[key] = cur;

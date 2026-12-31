@@ -1,12 +1,15 @@
 <script>
-  import { onMount } from "svelte";
+  import { onMount, onDestroy } from "svelte";
   import { createPlaygroundStore } from "../../lib/playground/store.svelte.js";
+  import { createLocustStore } from "../../lib/playground/locustStore.svelte.js";
   import PlaygroundToolbar from "./PlaygroundToolbar.svelte";
   import RouteSidebar from "./RouteSidebar.svelte";
   import RequestPane from "./RequestPane.svelte";
   import ResponsePane from "./ResponsePane.svelte";
   import ContextHistoryDrawer from "./ContextHistoryDrawer.svelte";
   import RegenModal from "./RegenModal.svelte";
+  import LocustWorkbench from "./LocustWorkbench.svelte";
+  import QuickJumpModal from "./QuickJumpModal.svelte";
 
   let {
     invokeFn,
@@ -16,9 +19,24 @@
   } = $props();
 
   const store = createPlaygroundStore(invokeFn, onCatalogUpdated);
+  const locust = createLocustStore(invokeFn);
 
   // Open by default (matching original 3-column workbench)
+  let subView = $state("debug"); // "debug" | "locust"
+  let quickJumpOpen = $state(false);
   let drawerOpen = $state(true);
+
+  function handleGlobalKeydown(e) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      quickJumpOpen = !quickJumpOpen;
+    }
+  }
+
+  function shortTabPath(p) {
+    const segs = String(p || "/").split("/").filter(Boolean);
+    return segs.length > 2 ? `…/${segs.slice(-2).join("/")}` : p;
+  }
   let regenOpen = $state(false);
   let respHeightPct = $state(42);
   let mainEl = $state(null);
@@ -28,7 +46,69 @@
     store.loadCatalog().catch((e) => {
       onNotify?.(`加载 API Catalog 失败: ${e?.message || e}`, "error");
     });
+    locust.loadScenarios(store.baseUrl);
   });
+
+  onDestroy(() => {
+    locust.dispose();
+  });
+
+  function addCurrentRequestToLocust() {
+    const route = store.selectedRoute;
+    if (!route) return;
+    let relPath = route.path || "/";
+    const query = {};
+    for (const p of route.parameters || []) {
+      const val = store.paramsMap[p.name];
+      if (p.in === "path" && val !== undefined && val !== "") {
+        relPath = relPath.replace(`{${p.name}}`, encodeURIComponent(String(val)));
+      } else if (p.in === "query" && val !== undefined && val !== "") {
+        query[p.name] = val;
+      }
+    }
+    const headers = {};
+    for (const h of store.headersList || []) {
+      if (h.enabled && h.key?.trim()) headers[h.key.trim()] = h.value;
+    }
+    const res = locust.addTaskFromPlayground({
+      method: route.method || "GET",
+      path: relPath,
+      summary: route.summary || "",
+      headers,
+      query,
+      body: store.bodyText || "",
+      baseUrl: store.baseUrl,
+    });
+    onNotify?.(`已加入 Locust 压测脚本（当前共 ${res.count} 个任务）`, "success");
+  }
+
+  function addHistoryItemToLocust(h) {
+    if (!h) return;
+    let relPath = h.routePath || "/";
+    const query = {};
+    try {
+      const u = new URL(h.url);
+      relPath = u.pathname || relPath;
+      u.searchParams.forEach((v, k) => {
+        query[k] = v;
+      });
+    } catch {
+      // keep routePath
+    }
+    const headers = {};
+    for (const item of h.headers || []) {
+      if (item.enabled && item.key?.trim()) headers[item.key.trim()] = item.value;
+    }
+    const res = locust.addTaskFromPlayground({
+      method: h.method || "GET",
+      path: relPath,
+      headers,
+      query,
+      body: h.bodyText || "",
+      baseUrl: store.baseUrl,
+    });
+    onNotify?.(`已从历史加入 Locust（当前共 ${res.count} 个任务）`, "success");
+  }
 
   function startSplit(e) {
     if (e.button !== 0 || !mainEl) return;
@@ -51,19 +131,71 @@
   }
 </script>
 
+<svelte:window onkeydown={handleGlobalKeydown} />
+
 <div class="pg-root">
   <PlaygroundToolbar
     {store}
     {ssmTunnels}
     {drawerOpen}
+    {subView}
+    locustTaskCount={locust.activeScenario?.tasks?.length || 0}
+    locustRunning={!!locust.runStatus?.running}
+    onSwitchSubView={(v) => (subView = v)}
+    onOpenQuickJump={() => (quickJumpOpen = true)}
     onToggleDrawer={() => (drawerOpen = !drawerOpen)}
     onOpenRegen={() => (regenOpen = true)}
   />
 
+  {#if subView === "locust"}
+    <LocustWorkbench
+      {locust}
+      currentBaseUrl={store.baseUrl}
+      {onNotify}
+    />
+  {:else}
   <div class="pg-workspace">
     <RouteSidebar {store} />
 
     <div class="pg-main" bind:this={mainEl}>
+      {#if store.openTabRoutes.length > 0}
+        <div class="pg-api-tabs" role="tablist" aria-label="最近打开的 API">
+          {#each store.openTabRoutes as tabRoute (tabRoute.id)}
+            {@const isAct = store.selectedRouteId === tabRoute.id}
+            <div
+              class="pg-api-tab"
+              class:active={isAct}
+              role="tab"
+              tabindex="0"
+              aria-selected={isAct}
+              title={`${tabRoute.method} ${tabRoute.path}`}
+              onclick={() => store.selectRoute(tabRoute)}
+              onkeydown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  store.selectRoute(tabRoute);
+                }
+              }}
+            >
+              {#if store.isFavorite(tabRoute.id)}<span class="pg-tab-star">★</span>{/if}
+              <span class="pg-tab-m {String(tabRoute.method || 'GET').toLowerCase()}">{tabRoute.method}</span>
+              <span class="pg-tab-p">{shortTabPath(tabRoute.path)}</span>
+              <button
+                type="button"
+                class="pg-tab-x"
+                aria-label="关闭标签"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  store.closeTab(tabRoute.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
       {#if !store.selectedRoute}
         <div class="pg-welcome-wrap">
           <div class="pg-welcome-card">
@@ -92,7 +224,12 @@
         </div>
 
         <div class="pg-resp-wrap" style="height: {respHeightPct}%;">
-          <ResponsePane {store} {onNotify} />
+          <ResponsePane
+            {store}
+            {onNotify}
+            locustTaskCount={locust.activeScenario?.tasks?.length || 0}
+            onAddToLocust={addCurrentRequestToLocust}
+          />
         </div>
       {/if}
     </div>
@@ -102,9 +239,11 @@
         {store}
         onClose={() => (drawerOpen = false)}
         {onNotify}
+        onAddHistoryToLocust={addHistoryItemToLocust}
       />
     {/if}
   </div>
+  {/if}
 
   {#if regenOpen}
     <RegenModal
@@ -119,6 +258,16 @@
       onClose={() => (regenOpen = false)}
     />
   {/if}
+
+  <QuickJumpModal
+    open={quickJumpOpen}
+    {store}
+    onSelectRoute={(r) => {
+      subView = "debug";
+      store.selectRoute(r);
+    }}
+    onClose={() => (quickJumpOpen = false)}
+  />
 </div>
 
 <style>
@@ -199,7 +348,7 @@
 
     display: flex;
     flex-direction: column;
-    height: calc(100vh - 58px);
+    height: 100%;
     min-height: 540px;
     border: 1px solid var(--pg-divider);
     border-radius: 12px;
@@ -397,5 +546,89 @@
   .pg-splitter:hover .pg-splitter-handle {
     background: #3b82f6;
     width: 56px;
+  }
+
+  .pg-api-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 10px 0;
+    background: var(--pg-bg-soft);
+    border-bottom: 1px solid var(--pg-border);
+    overflow-x: auto;
+    scrollbar-width: none;
+    flex-shrink: 0;
+  }
+
+  .pg-api-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .pg-api-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    font-size: 11px;
+    color: var(--pg-muted);
+    background: transparent;
+    cursor: pointer;
+    max-width: 210px;
+    flex-shrink: 0;
+  }
+
+  .pg-api-tab:hover {
+    color: var(--pg-text);
+    background: rgba(148, 163, 184, 0.1);
+  }
+
+  .pg-api-tab.active {
+    background: var(--pg-solid, #ffffff);
+    color: var(--pg-text);
+    border-color: var(--pg-border);
+    font-weight: 600;
+  }
+
+  .pg-tab-star {
+    color: #f59e0b;
+    font-size: 11px;
+  }
+
+  .pg-tab-m {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #3b82f6;
+  }
+
+  .pg-tab-m.get { color: #10b981; }
+  .pg-tab-m.post { color: #3b82f6; }
+  .pg-tab-m.put { color: #d97706; }
+  .pg-tab-m.delete { color: #ef4444; }
+
+  .pg-tab-p {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pg-tab-x {
+    border: none;
+    background: transparent;
+    color: inherit;
+    opacity: 0.5;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 1px;
+  }
+
+  .pg-tab-x:hover {
+    opacity: 1;
+    color: #ef4444;
   }
 </style>

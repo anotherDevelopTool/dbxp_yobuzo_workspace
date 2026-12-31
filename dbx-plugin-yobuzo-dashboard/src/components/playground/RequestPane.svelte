@@ -11,8 +11,13 @@
   let formExpandSignal = $state(0);
   let formCollapseSignal = $state(0);
   let jsonCopied = $state(false);
+  let addingTag = $state(false);
+  let newTagText = $state("");
+  let openParamPicker = $state("");
 
   let route = $derived(store.selectedRoute);
+  let currentTags = $derived(route ? store.routeTags[route.id] || [] : []);
+  let currentFav = $derived(route ? store.isFavorite(route.id) : false);
   let reqSchema = $derived(route?.requestBody?.schema || null);
   let respSchema = $derived.by(() => {
     const resps = route?.responses || {};
@@ -126,6 +131,15 @@
       <input type="text" class="req-url-input" readonly value={store.fullUrl} title={route.summary || route.path} />
       <button
         type="button"
+        class="req-fav-btn"
+        class:active={currentFav}
+        onclick={() => store.toggleFavorite(route.id)}
+        title={currentFav ? "取消收藏" : "收藏此 API"}
+      >
+        {currentFav ? "★" : "☆"}
+      </button>
+      <button
+        type="button"
         class="req-btn outline"
         onclick={handleAutoFill}
         title="現在の App コンテキストからパラメータと Body を自動補完"
@@ -148,6 +162,41 @@
       <button type="button" class:active={activeTab === "headers"} onclick={() => (activeTab = "headers")}>
         Headers
       </button>
+
+      <div class="req-tags-bar">
+        {#each currentTags as tg (tg)}
+          <span class="req-tag-chip">
+            #{tg}
+            <button type="button" onclick={() => store.removeRouteTag(route.id, tg)} aria-label="删除标签">×</button>
+          </span>
+        {/each}
+        {#if addingTag}
+          <input
+            class="req-tag-input"
+            bind:value={newTagText}
+            placeholder="标签名..."
+            onkeydown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                store.addRouteTag(route.id, newTagText);
+                newTagText = "";
+                addingTag = false;
+              } else if (e.key === "Escape") {
+                addingTag = false;
+              }
+            }}
+            onblur={() => {
+              if (newTagText.trim()) store.addRouteTag(route.id, newTagText);
+              newTagText = "";
+              addingTag = false;
+            }}
+          />
+        {:else}
+          <button type="button" class="req-tag-add" onclick={() => (addingTag = true)} title="为当前 API 添加场景标签">
+            + 标签
+          </button>
+        {/if}
+      </div>
       <button type="button" class:active={activeTab === "schema"} onclick={() => (activeTab = "schema")}>
         Schema
       </button>
@@ -262,9 +311,41 @@
                     <code>{p.name}</code>
                     {#if p.required}<span class="req-star">*</span>{/if}
                     {#if pHint}
-                      <span class="req-ctx-pill" class:fuzzy={pFuzzy} title={pHint.source}>
-                        {pFuzzy ? `~${Math.round((pHint.score || 0) * 100)}%` : "ctx"}
-                      </span>
+                      {#if Array.isArray(pHint.candidates) && pHint.candidates.length > 1}
+                        <span class="req-ctx-wrap">
+                          <button
+                            type="button"
+                            class="req-ctx-pill is-multi"
+                            class:fuzzy={pFuzzy}
+                            title={`${pHint.source} (点击选择多个候选值)`}
+                            onclick={() => (openParamPicker = openParamPicker === p.name ? "" : p.name)}
+                          >
+                            {pFuzzy ? `~${Math.round((pHint.score || 0) * 100)}%` : "ctx"} · {pHint.candidates.length} ▾
+                          </button>
+                          {#if openParamPicker === p.name}
+                            <div class="req-ctx-picker">
+                              {#each pHint.candidates as cand, ci (cand.id || ci)}
+                                <button
+                                  type="button"
+                                  class="req-ctx-opt"
+                                  class:active={String(store.paramsMap[p.name] ?? "") === String(cand.value ?? "")}
+                                  onclick={() => {
+                                    store.paramsMap = { ...store.paramsMap, [p.name]: String(cand.value ?? "") };
+                                    openParamPicker = "";
+                                  }}
+                                >
+                                  <span class="req-ctx-opt-val">{String(cand.value)}</span>
+                                  <span class="req-ctx-opt-meta">{ci === 0 ? "#1 首选" : `#${ci + 1}`}{cand.source ? ` · ${cand.source}` : ""}</span>
+                                </button>
+                              {/each}
+                            </div>
+                          {/if}
+                        </span>
+                      {:else}
+                        <span class="req-ctx-pill" class:fuzzy={pFuzzy} title={pHint.source}>
+                          {pFuzzy ? `~${Math.round((pHint.score || 0) * 100)}%` : "ctx"}
+                        </span>
+                      {/if}
                     {/if}
                   </span>
                   <span class="req-param-in {p.in === 'path' ? 'is-path' : 'is-query'}">{p.in}</span>
@@ -916,6 +997,140 @@
 
   .req-muted {
     font-size: 12px;
+    color: var(--pg-muted, #64748b);
+  }
+
+  .req-fav-btn {
+    border: 1px solid var(--pg-border, #cbd5e1);
+    background: var(--pg-panel, #f8fafc);
+    color: var(--pg-muted, #94a3b8);
+    border-radius: 6px;
+    width: 30px;
+    height: 30px;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .req-fav-btn.active {
+    color: #f59e0b;
+    border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.12);
+  }
+
+  .req-tags-bar {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    padding-right: 4px;
+  }
+
+  .req-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(59, 130, 246, 0.12);
+    color: #3b82f6;
+  }
+
+  .req-tag-chip button {
+    border: none;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    padding: 0;
+    font-size: 11px;
+    line-height: 1;
+  }
+
+  .req-tag-add {
+    border: 1px dashed var(--pg-border, #cbd5e1);
+    background: transparent;
+    color: var(--pg-muted, #64748b);
+    font-size: 10.5px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .req-tag-add:hover {
+    color: #3b82f6;
+    border-color: #3b82f6;
+  }
+
+  .req-tag-input {
+    width: 86px;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid #3b82f6;
+    background: var(--pg-solid, #ffffff);
+    color: var(--pg-text, #0f172a);
+    outline: none;
+  }
+
+  .req-ctx-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  button.req-ctx-pill.is-multi {
+    cursor: pointer;
+    font-family: inherit;
+  }
+
+  .req-ctx-picker {
+    position: absolute;
+    left: 0;
+    top: calc(100% + 4px);
+    z-index: 40;
+    min-width: 210px;
+    max-width: 300px;
+    background: var(--pg-solid, #ffffff);
+    border: 1px solid var(--pg-border, #cbd5e1);
+    border-radius: 8px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .req-ctx-opt {
+    border: none;
+    background: transparent;
+    color: var(--pg-text, #0f172a);
+    text-align: left;
+    padding: 5px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .req-ctx-opt:hover,
+  .req-ctx-opt.active {
+    background: rgba(59, 130, 246, 0.14);
+  }
+
+  .req-ctx-opt-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .req-ctx-opt-meta {
+    font-size: 9.5px;
     color: var(--pg-muted, #64748b);
   }
 </style>

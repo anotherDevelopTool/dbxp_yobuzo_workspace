@@ -2,6 +2,7 @@ mod aws;
 mod aws_api;
 mod config;
 mod firebase;
+mod locust;
 mod mcp;
 mod monitor;
 mod playground;

@@ -2,7 +2,7 @@
   import JsonTreeView from "./JsonTreeView.svelte";
   import { formatBytes } from "../../lib/playground/highlight.js";
 
-  let { store, onNotify } = $props();
+  let { store, onNotify, onAddToLocust, locustTaskCount = 0 } = $props();
 
   let activeTab = $state("pretty"); // pretty | raw | headers | extracted
   let expandSignal = $state(0);
@@ -72,6 +72,16 @@
     <button type="button" class="resp-btn" disabled={!resp?.body} onclick={copyBody}>
       JSON コピー
     </button>
+    {#if resp && resp.status >= 200 && resp.status < 300 && onAddToLocust}
+      <button
+        type="button"
+        class="resp-btn locust-add"
+        onclick={() => onAddToLocust()}
+        title="将本次成功请求加入 Locust 压测脚本"
+      >
+        + 加入 Locust{#if locustTaskCount > 0} ({locustTaskCount}){/if}
+      </button>
+    {/if}
   </div>
 
   <div class="resp-body-wrap">
@@ -224,6 +234,14 @@
   .resp-btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+  }
+
+  .resp-btn.locust-add {
+    margin-left: auto;
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+    font-weight: 600;
   }
 
   .resp-body-wrap {

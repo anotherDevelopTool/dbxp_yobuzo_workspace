@@ -6,6 +6,11 @@
     store,
     ssmTunnels = [],
     drawerOpen = true,
+    subView = "debug",
+    locustTaskCount = 0,
+    locustRunning = false,
+    onSwitchSubView,
+    onOpenQuickJump,
     onToggleDrawer,
     onOpenRegen,
   } = $props();
@@ -46,6 +51,38 @@
         読込中...
       {/if}
     </span>
+    <div class="pg-subview-switch" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={subView === "debug"}
+        class="pg-sv-btn"
+        class:active={subView === "debug"}
+        onclick={() => onSwitchSubView?.("debug")}
+      >
+        API 调试
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={subView === "locust"}
+        class="pg-sv-btn"
+        class:active={subView === "locust"}
+        onclick={() => onSwitchSubView?.("locust")}
+      >
+        {#if locustRunning}<span class="pg-locust-live"></span>{/if}
+        Locust 压测{#if locustTaskCount > 0} ({locustTaskCount}){/if}
+      </button>
+    </div>
+    <button
+      type="button"
+      class="pg-qj-trigger"
+      onclick={() => onOpenQuickJump?.()}
+      title="快速跳转 API (Ctrl+K / ⌘K)"
+    >
+      <span>🔍</span>
+      <kbd>Ctrl+K</kbd>
+    </button>
   </div>
 
   <div class="pg-topbar-controls">
@@ -143,6 +180,68 @@
     background: linear-gradient(135deg, #3b82f6, #6366f1, #06b6d4);
     box-shadow: 0 0 10px rgba(59, 130, 246, 0.45);
     flex-shrink: 0;
+  }
+
+  .pg-subview-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--pg-panel, #f1f5f9);
+    border: 1px solid var(--pg-border, rgba(15, 23, 42, 0.14));
+    margin-left: 4px;
+  }
+
+  .pg-sv-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: none;
+    background: transparent;
+    color: var(--pg-text-soft, #475569);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .pg-sv-btn.active {
+    background: #2563eb;
+    color: #ffffff;
+  }
+
+  .pg-locust-live {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 6px #10b981;
+  }
+
+  .pg-qj-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--pg-border, rgba(15, 23, 42, 0.14));
+    background: var(--pg-panel, #f1f5f9);
+    color: var(--pg-text-soft, #475569);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .pg-qj-trigger:hover {
+    border-color: #3b82f6;
+    color: #2563eb;
+  }
+
+  .pg-qj-trigger kbd {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px;
+    opacity: 0.85;
   }
 
   .pg-meta-badge {

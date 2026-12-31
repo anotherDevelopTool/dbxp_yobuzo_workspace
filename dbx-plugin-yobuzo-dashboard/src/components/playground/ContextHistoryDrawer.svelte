@@ -2,7 +2,7 @@
   import { getMethodColor } from "../../lib/playground/icons.js";
   import { extractFromResponse, flattenAllJsonLeaves } from "../../lib/playground/contextEngine.js";
 
-  let { store, onClose, onNotify } = $props();
+  let { store, onClose, onNotify, onAddHistoryToLocust } = $props();
 
   let tab = $state("context"); // context | history
   let newKey = $state("");
@@ -37,10 +37,28 @@
 
   function addCtx() {
     if (!newKey.trim()) return;
-    store.setContextValue(newKey.trim(), newVal, "手動");
+    store.setContextValue(newKey.trim(), newVal, "手動", { allowDuplicate: true });
     newKey = "";
     newVal = "";
   }
+
+  let keyTotalCounts = $derived.by(() => {
+    const counts = {};
+    for (const item of store.activeContextEntries || []) {
+      counts[item.key] = (counts[item.key] || 0) + 1;
+    }
+    return counts;
+  });
+
+  let keyOccurrences = $derived.by(() => {
+    const seen = {};
+    const map = {};
+    for (const item of store.activeContextEntries || []) {
+      seen[item.key] = (seen[item.key] || 0) + 1;
+      map[item.id] = seen[item.key];
+    }
+    return map;
+  });
 
   const API_SRC_COLORS = ["#10b981", "#0ea5e9", "#f59e0b", "#ec4899", "#6366f1", "#14b8a6"];
 
@@ -157,13 +175,14 @@
       {/if}
 
       <div class="pg-add-row">
-        <input type="text" placeholder="変数名 (例: orderId)" bind:value={newKey} />
+        <input type="text" placeholder="変数名 (支持同名多条)" bind:value={newKey} />
         <input
           type="text"
-          placeholder="値"
+          placeholder="値 (Enter 追加)"
           bind:value={newVal}
           onkeydown={(e) => e.key === "Enter" && addCtx()}
         />
+        <button type="button" class="pg-add-btn" onclick={addCtx} disabled={!newKey.trim()}>+</button>
       </div>
 
       <div class="pg-src-legend">
@@ -174,16 +193,36 @@
       </div>
 
       <div class="pg-ctx-list">
-        {#each ctxEntries as [k, v] (k)}
-          {@const src = store.activeContextMeta?.[k]}
-          <div class="pg-ctx-card" style:--src-color={sourceAccentColor(src)}>
+        {#each store.activeContextEntries as item (item.id)}
+          {@const total = keyTotalCounts[item.key] || 1}
+          {@const ord = keyOccurrences[item.id] || 1}
+          <div class="pg-ctx-card" style:--src-color={sourceAccentColor(item.source)}>
             <div class="pg-ctx-top">
-              <span class="pg-ctx-k">{k}</span>
-              <button type="button" class="pg-ctx-del" onclick={() => store.deleteContextKey(k)}>削除</button>
+              <span class="pg-ctx-k">
+                {item.key}
+                {#if total > 1}
+                  <span class="pg-ctx-ord" class:is-primary={ord === 1}>
+                    {ord === 1 ? "#1 首选" : `#${ord}`}
+                  </span>
+                {/if}
+              </span>
+              <div class="pg-ctx-actions">
+                {#if total > 1 && ord > 1}
+                  <button
+                    type="button"
+                    class="pg-ctx-promote"
+                    onclick={() => store.promoteContextEntry(item.id)}
+                    title="设为首选（自动填充时优先使用）"
+                  >
+                    ↑ 首选
+                  </button>
+                {/if}
+                <button type="button" class="pg-ctx-del" onclick={() => store.deleteContextEntry(item.id)}>削除</button>
+              </div>
             </div>
-            <div class="pg-ctx-v">{String(v)}</div>
-            {#if src}
-              <div class="pg-ctx-src">抽出元: {src}</div>
+            <div class="pg-ctx-v">{String(item.value)}</div>
+            {#if item.source}
+              <div class="pg-ctx-src">抽出元: {item.source}</div>
             {/if}
           </div>
         {:else}
@@ -234,6 +273,27 @@
               <span class="pg-hist-st" class:ok={h.status >= 200 && h.status < 300} class:err={h.status === 0 || h.status >= 400}>
                 {h.status || "ERR"} · {h.elapsedMs}ms
               </span>
+              {#if h.status >= 200 && h.status < 300 && onAddHistoryToLocust}
+                <span
+                  role="button"
+                  tabindex="0"
+                  class="pg-hist-locust"
+                  title="加入 Locust 压测"
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    onAddHistoryToLocust(h);
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onAddHistoryToLocust(h);
+                    }
+                  }}
+                >
+                  + Locust
+                </span>
+              {/if}
             </div>
             <div class="pg-hist-url">{h.url}</div>
             <div class="pg-hist-time">{new Date(h.timestamp).toLocaleTimeString()}</div>
@@ -618,6 +678,65 @@
   }
   .pg-hist-st.ok { color: #16a34a; }
   .pg-hist-st.err { color: #dc2626; }
+  .pg-hist-locust {
+    margin-left: auto;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.12);
+    color: #10b981;
+    cursor: pointer;
+  }
+  .pg-hist-locust:hover {
+    background: rgba(16, 185, 129, 0.22);
+  }
+  .pg-add-btn {
+    border: 1px solid var(--pg-border, #cbd5e1);
+    background: var(--pg-panel, #f1f5f9);
+    color: var(--pg-text, #0f172a);
+    border-radius: 6px;
+    padding: 0 9px;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .pg-add-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .pg-ctx-ord {
+    margin-left: 5px;
+    font-size: 9.5px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--pg-muted, #64748b);
+    font-weight: 600;
+  }
+  .pg-ctx-ord.is-primary {
+    background: rgba(16, 185, 129, 0.16);
+    color: #10b981;
+  }
+  .pg-ctx-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pg-ctx-promote {
+    border: none;
+    background: rgba(59, 130, 246, 0.12);
+    color: #3b82f6;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .pg-ctx-promote:hover {
+    background: rgba(59, 130, 246, 0.22);
+  }
   .pg-hist-url {
     font-size: 11px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

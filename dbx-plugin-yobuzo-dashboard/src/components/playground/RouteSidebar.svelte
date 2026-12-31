@@ -36,7 +36,36 @@
     store.selectedApps.size + store.quickFilters.size + store.selectedDataSources.length,
   );
 
-  let hasAnyFilter = $derived(Boolean(store.search.trim()) || activeFilterCount > 0);
+  function routeMatchesTagAndFav(route) {
+    if (store.onlyFavorites && !store.isFavorite(route.id)) return false;
+    if (store.onlyRecent && !store.recentRoutes.some((r) => r.id === route.id)) return false;
+    if (store.selectedTag) {
+      const tags = store.routeTags[route.id] || [];
+      if (!tags.includes(store.selectedTag)) return false;
+    }
+    return true;
+  }
+
+  let displayGroups = $derived.by(() => {
+    const groups = store.groupedData.groups || [];
+    if (!store.onlyFavorites && !store.onlyRecent && !store.selectedTag) return groups;
+    return groups
+      .map((g) => {
+        const items = g.items.filter(routeMatchesTagAndFav);
+        return { ...g, items, count: items.length };
+      })
+      .filter((g) => g.items.length > 0);
+  });
+
+  let displayTotal = $derived(displayGroups.reduce((sum, g) => sum + g.count, 0));
+
+  let hasAnyFilter = $derived(
+    Boolean(store.search.trim()) ||
+      activeFilterCount > 0 ||
+      store.onlyFavorites ||
+      store.onlyRecent ||
+      Boolean(store.selectedTag),
+  );
 
   let activeSummaryChips = $derived.by(() => {
     const chips = [];
@@ -174,6 +203,43 @@
         {/if}
       </button>
     </div>
+
+    {#if store.favoriteRoutes.length > 0 || store.recentRoutes.length > 0 || store.allRouteTags.length > 0}
+      <div class="sb-quick-strip">
+        {#if store.favoriteRoutes.length > 0}
+          <button
+            type="button"
+            class="sb-quick-pill star"
+            class:active={store.onlyFavorites}
+            onclick={() => store.toggleOnlyFavorites()}
+            title="点击仅显示收藏的 API"
+          >
+            ★ 收藏 ({store.favoriteRoutes.length})
+          </button>
+        {/if}
+        {#if store.recentRoutes.length > 0}
+          <button
+            type="button"
+            class="sb-quick-pill rec"
+            class:active={store.onlyRecent}
+            onclick={() => store.toggleOnlyRecent()}
+            title="点击仅显示最近使用的 API"
+          >
+            🕘 最近 ({store.recentRoutes.length})
+          </button>
+        {/if}
+        {#each store.allRouteTags as tg (tg.name)}
+          <button
+            type="button"
+            class="sb-quick-pill tag"
+            class:active={store.selectedTag === tg.name}
+            onclick={() => store.setSelectedTag(tg.name)}
+          >
+            #{tg.name} ({tg.count})
+          </button>
+        {/each}
+      </div>
+    {/if}
 
     {#if activeSummaryChips.length > 0}
       <div class="sb-active-chips">
@@ -442,139 +508,182 @@
 
   <!-- Stats bar -->
   <div class="sb-stats">
-    <span>{store.groupedData.matchedCount} 件の API を表示</span>
+    <span>{displayTotal} 件の API を表示</span>
+    {#if hasAnyFilter}
+      <button
+        type="button"
+        class="sb-clear-all"
+        onclick={() => {
+          store.resetFilters();
+          if (store.onlyFavorites) store.toggleOnlyFavorites();
+          if (store.onlyRecent) store.toggleOnlyRecent();
+          if (store.selectedTag) store.setSelectedTag(store.selectedTag);
+        }}
+      >
+        クリア
+      </button>
+    {/if}
   </div>
+
+  {#snippet routeCard(route)}
+    {@const active = store.selectedRouteId === route.id}
+    {@const fav = store.isFavorite(route.id)}
+    {@const tags = store.routeTags[route.id] || []}
+    {@const miniBadges = routeMiniBadges(route)}
+    <button
+      type="button"
+      class="sb-route-card"
+      class:active
+      onclick={() => store.selectRoute(route)}
+    >
+      <div class="sb-route-top">
+        <span class="sb-method {methodTone(route.method)}">{route.method}</span>
+        <span class="sb-path" title={route.path}>{route.path}</span>
+        <span
+          role="button"
+          tabindex="0"
+          class="sb-star-btn"
+          class:fav
+          title={fav ? "取消收藏" : "收藏此 API"}
+          onclick={(e) => {
+            e.stopPropagation();
+            store.toggleFavorite(route.id);
+          }}
+          onkeydown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              store.toggleFavorite(route.id);
+            }
+          }}
+        >
+          {fav ? "★" : "☆"}
+        </span>
+      </div>
+
+      {#if miniBadges.length > 0 || tags.length > 0}
+        <div class="sb-mini-row">
+          {#each miniBadges as b (b.key)}
+            <span class="sb-mini {b.key}" title={b.title}>
+              {#if b.key === "db_write"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <ellipse cx="12" cy="5" rx="8" ry="3" />
+                  <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
+                  <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
+                </svg>
+              {:else if b.key === "db_read"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              {:else if b.key === "s3"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <path d="M5 7h14l-1.5 12a2 2 0 0 1-2 1.8h-7a2 2 0 0 1-2-1.8L5 7z" />
+                  <path d="M4 7c0-1.1 3.6-2 8-2s8 .9 8 2" />
+                </svg>
+              {:else if b.key === "email"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <rect x="3" y="5" width="18" height="14" rx="2" />
+                  <path d="M3 7l9 6 9-6" />
+                </svg>
+              {:else if b.key === "push"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                </svg>
+              {:else if b.key === "lambda"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />
+                </svg>
+              {:else if b.key === "sf"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="currentColor">
+                  <path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.8 8.3 4.5 4.5 0 0 0 6.5 19z" />
+                </svg>
+              {:else if b.key === "opensearch"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="M21 21l-4.35-4.35" />
+                </svg>
+              {:else if b.key === "eventbridge"}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3 2" />
+                </svg>
+              {:else}
+                <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <path d="M8 9h8M8 12h8M8 15h8" />
+                </svg>
+              {/if}
+            </span>
+          {/each}
+          {#each tags as tg (tg)}
+            <span class="sb-tag-badge">#{tg}</span>
+          {/each}
+        </div>
+      {/if}
+
+      {#if route.summary || route.operationId}
+        <div class="sb-summary-row">
+          <span class="sb-summary-tag">SUMMARY</span>
+          <span class="sb-summary-txt">{route.summary || route.operationId}</span>
+        </div>
+      {/if}
+    </button>
+  {/snippet}
 
   <!-- Full-Height Grouped Route List -->
   <div class="sb-list">
     {#if store.loadingCatalog}
       <div class="sb-empty">API Catalog を読み込み中...</div>
-    {:else if store.groupedData.groups.length === 0}
+    {:else if displayGroups.length === 0}
       <div class="sb-empty">条件に一致する API がありません</div>
     {:else}
-      {#each store.groupedData.groups as group (group.app)}
-        {@const collapsed = Boolean(collapsedGroups[group.app])}
-        {@const iconKey = getAppIconKey(group.app)}
-        <div class="sb-group">
-          <button type="button" class="sb-group-head" onclick={() => toggleGroup(group.app)}>
-            <span class="sb-group-left">
-              <span class="sb-caret">{collapsed ? "▸" : "▾"}</span>
-              <span class="sb-app-badge">
-                {#if iconKey === "shield"}
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
-                  </svg>
-                {:else if iconKey === "phone"}
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="7" y="2" width="10" height="20" rx="2" />
-                    <path d="M11 18h2" />
-                  </svg>
-                {:else if iconKey === "monitor"}
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="2" y="3" width="20" height="14" rx="2" />
-                    <path d="M8 21h8M12 17v4" />
-                  </svg>
-                {:else if iconKey === "cloud"}
-                  <svg class="ico sky" viewBox="0 0 24 24" fill="currentColor">
-                    <path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.8 8.3 4.5 4.5 0 0 0 6.5 19z" />
-                  </svg>
-                {:else}
-                  <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" stroke-linejoin="round" />
-                  </svg>
-                {/if}
-                <span>{group.app}</span>
+        {#each displayGroups as group (group.app)}
+          {@const collapsed = Boolean(collapsedGroups[group.app])}
+          {@const iconKey = getAppIconKey(group.app)}
+          <div class="sb-group">
+            <button type="button" class="sb-group-head" onclick={() => toggleGroup(group.app)}>
+              <span class="sb-group-left">
+                <span class="sb-caret">{collapsed ? "▸" : "▾"}</span>
+                <span class="sb-app-badge">
+                  {#if iconKey === "shield"}
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
+                    </svg>
+                  {:else if iconKey === "phone"}
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="7" y="2" width="10" height="20" rx="2" />
+                      <path d="M11 18h2" />
+                    </svg>
+                  {:else if iconKey === "monitor"}
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="2" y="3" width="20" height="14" rx="2" />
+                      <path d="M8 21h8M12 17v4" />
+                    </svg>
+                  {:else if iconKey === "cloud"}
+                    <svg class="ico sky" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.8 8.3 4.5 4.5 0 0 0 6.5 19z" />
+                    </svg>
+                  {:else}
+                    <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" stroke-linejoin="round" />
+                    </svg>
+                  {/if}
+                  <span>{group.app}</span>
+                </span>
               </span>
-            </span>
-            <span class="sb-group-cnt">{group.count}</span>
-          </button>
+              <span class="sb-group-cnt">{group.count}</span>
+            </button>
 
-          {#if !collapsed}
-            <div class="sb-group-items">
-              {#each group.items as route (route.id)}
-                {@const active = store.selectedRouteId === route.id}
-                {@const miniBadges = routeMiniBadges(route)}
-                <button
-                  type="button"
-                  class="sb-route-card"
-                  class:active
-                  onclick={() => store.selectRoute(route)}
-                >
-                  <div class="sb-route-top">
-                    <span class="sb-method {methodTone(route.method)}">{route.method}</span>
-                    <span class="sb-path" title={route.path}>{route.path}</span>
-                  </div>
-
-                  {#if miniBadges.length > 0}
-                    <div class="sb-mini-row">
-                      {#each miniBadges as b (b.key)}
-                        <span class="sb-mini {b.key}" title={b.title}>
-                          {#if b.key === "db_write"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <ellipse cx="12" cy="5" rx="8" ry="3" />
-                              <path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
-                              <path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" />
-                            </svg>
-                          {:else if b.key === "db_read"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z" />
-                              <circle cx="12" cy="12" r="3" />
-                            </svg>
-                          {:else if b.key === "s3"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <path d="M5 7h14l-1.5 12a2 2 0 0 1-2 1.8h-7a2 2 0 0 1-2-1.8L5 7z" />
-                              <path d="M4 7c0-1.1 3.6-2 8-2s8 .9 8 2" />
-                            </svg>
-                          {:else if b.key === "email"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <rect x="3" y="5" width="18" height="14" rx="2" />
-                              <path d="M3 7l9 6 9-6" />
-                            </svg>
-                          {:else if b.key === "push"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                            </svg>
-                          {:else if b.key === "lambda"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="currentColor">
-                              <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />
-                            </svg>
-                          {:else if b.key === "sf"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="currentColor">
-                              <path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.8 8.3 4.5 4.5 0 0 0 6.5 19z" />
-                            </svg>
-                          {:else if b.key === "opensearch"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <circle cx="11" cy="11" r="7" />
-                              <path d="M21 21l-4.35-4.35" />
-                            </svg>
-                          {:else if b.key === "eventbridge"}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <circle cx="12" cy="12" r="9" />
-                              <path d="M12 7v5l3 2" />
-                            </svg>
-                          {:else}
-                            <svg class="mini-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1">
-                              <rect x="4" y="4" width="16" height="16" rx="2" />
-                              <path d="M8 9h8M8 12h8M8 15h8" />
-                            </svg>
-                          {/if}
-                        </span>
-                      {/each}
-                    </div>
-                  {/if}
-
-                  {#if route.summary || route.operationId}
-                    <div class="sb-summary-row">
-                      <span class="sb-summary-tag">SUMMARY</span>
-                      <span class="sb-summary-txt">{route.summary || route.operationId}</span>
-                    </div>
-                  {/if}
-                </button>
-              {/each}
-            </div>
-          {/if}
-        </div>
-      {/each}
+            {#if !collapsed}
+              <div class="sb-group-items">
+                {#each group.items as route (route.id)}
+                  {@render routeCard(route)}
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/each}
     {/if}
   </div>
 </aside>
@@ -1228,5 +1337,86 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .sb-quick-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .sb-quick-pill {
+    border: 1px solid var(--pg-border, rgba(15, 23, 42, 0.14));
+    background: var(--pg-panel, #f8fafc);
+    color: var(--pg-text-soft, #475569);
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+
+  .sb-quick-pill.star.active {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #d97706;
+  }
+
+  .sb-quick-pill.tag.active,
+  .sb-quick-pill.rec.active {
+    background: rgba(59, 130, 246, 0.16);
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #2563eb;
+  }
+
+  .sb-clear-all {
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: #3b82f6;
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0 2px;
+  }
+
+  .sb-star-btn {
+    margin-left: auto;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--pg-muted, #94a3b8);
+    opacity: 0;
+    transition: opacity 0.12s ease, transform 0.12s ease, color 0.12s ease;
+    padding: 0 2px;
+    flex-shrink: 0;
+  }
+
+  .sb-route-card:hover .sb-star-btn,
+  .sb-star-btn.fav {
+    opacity: 1;
+  }
+
+  .sb-star-btn.fav {
+    color: #f59e0b;
+  }
+
+  .sb-star-btn:hover {
+    transform: scale(1.15);
+  }
+
+  .sb-tag-badge {
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgba(59, 130, 246, 0.12);
+    color: #3b82f6;
+    font-weight: 600;
+  }
+
+  .sb-pinned-head.fav {
+    color: #d97706;
+  }
+
+  .sb-pinned-head.rec {
+    color: #2563eb;
   }
 </style>

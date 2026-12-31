@@ -20,6 +20,19 @@
   let arrJsonMode = $state({});
   let arrJsonDraft = $state({});
   let arrJsonError = $state({});
+  let openCtxPickerPath = $state("");
+
+  function pickCandidateValue(field, candVal) {
+    if (field.kind === "number" || field.kind === "integer") {
+      const n = Number(candVal);
+      updateField(field.key, Number.isFinite(n) ? n : candVal);
+    } else if (field.kind === "boolean") {
+      updateField(field.key, candVal === true || String(candVal).toLowerCase() === "true");
+    } else {
+      updateField(field.key, String(candVal ?? ""));
+    }
+    openCtxPickerPath = "";
+  }
 
   $effect(() => {
     if (expandSignal > 0) {
@@ -208,11 +221,13 @@
     }
     const score = Number.isFinite(raw.score) ? raw.score : 1;
     const matchType = raw.matchType || (score < 1 ? "fuzzy" : "exact");
+    const candidates = Array.isArray(raw.candidates) ? raw.candidates : [];
     return {
       source: raw.source || "",
       score,
       matchType,
       pct: Math.round(score * 100),
+      candidates,
     };
   }
 
@@ -472,9 +487,41 @@
           {/if}
 
           {#if ctxHint}
-            <span class="bf-ctx-badge" class:fuzzy={isFuzzy} title={ctxSource}>
-              {isFuzzy ? `~${ctxHint.pct}%` : "ctx"}
-            </span>
+            {#if ctxHint.candidates.length > 1}
+              <div class="bf-ctx-wrap">
+                <button
+                  type="button"
+                  class="bf-ctx-badge is-multi"
+                  class:fuzzy={isFuzzy}
+                  title={`${ctxSource} (点击从 ${ctxHint.candidates.length} 个同名值中选择)`}
+                  onclick={() => (openCtxPickerPath = openCtxPickerPath === curPath ? "" : curPath)}
+                >
+                  {isFuzzy ? `~${ctxHint.pct}%` : "ctx"} · {ctxHint.candidates.length} ▾
+                </button>
+                {#if openCtxPickerPath === curPath}
+                  <div class="bf-ctx-picker">
+                    <div class="bf-ctx-picker-head">选择 Context 值 ({ctxHint.candidates.length})</div>
+                    {#each ctxHint.candidates as cand, ci (cand.id || ci)}
+                      <button
+                        type="button"
+                        class="bf-ctx-opt"
+                        class:active={String(f.value ?? "") === String(cand.value ?? "")}
+                        onclick={() => pickCandidateValue(f, cand.value)}
+                      >
+                        <span class="bf-ctx-opt-val">{String(cand.value)}</span>
+                        <span class="bf-ctx-opt-meta">
+                          {ci === 0 ? "#1 首选" : `#${ci + 1}`}{cand.source ? ` · ${cand.source}` : ""}
+                        </span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {:else}
+              <span class="bf-ctx-badge" class:fuzzy={isFuzzy} title={ctxSource}>
+                {isFuzzy ? `~${ctxHint.pct}%` : "ctx"}
+              </span>
+            {/if}
           {/if}
         </div>
       </div>
@@ -637,6 +684,66 @@
   .bf-ctx-badge.fuzzy {
     border-color: var(--pg-amber-border);
     color: var(--pg-amber-fg);
+  }
+  .bf-ctx-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+  button.bf-ctx-badge.is-multi {
+    cursor: pointer;
+    font-family: inherit;
+  }
+  button.bf-ctx-badge.is-multi:hover {
+    filter: brightness(1.08);
+  }
+  .bf-ctx-picker {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 40;
+    min-width: 220px;
+    max-width: 320px;
+    background: var(--pg-solid);
+    border: 1px solid var(--pg-border);
+    border-radius: 8px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .bf-ctx-picker-head {
+    font-size: 10px;
+    font-weight: 700;
+    color: var(--pg-muted);
+    padding: 3px 6px;
+  }
+  .bf-ctx-opt {
+    border: none;
+    background: transparent;
+    color: var(--pg-text);
+    text-align: left;
+    padding: 5px 7px;
+    border-radius: 5px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .bf-ctx-opt:hover,
+  .bf-ctx-opt.active {
+    background: rgba(59, 130, 246, 0.14);
+  }
+  .bf-ctx-opt-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bf-ctx-opt-meta {
+    font-size: 9.5px;
+    color: var(--pg-muted);
   }
 
   /* Nested object card (compact, matching SchemaTableNode) */

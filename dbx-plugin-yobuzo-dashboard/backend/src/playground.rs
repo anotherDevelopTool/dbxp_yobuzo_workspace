@@ -577,3 +577,35 @@ fn build_proxy_response(resp: ureq::Response, elapsed_ms: u64) -> Result<Value, 
         "body": body_str,
     }))
 }
+
+fn playground_state_path() -> PathBuf {
+    config::data_dir().join("playground-state.json")
+}
+
+pub fn get_state() -> Result<Value, PluginError> {
+    let path = playground_state_path();
+    if !path.is_file() {
+        return Ok(json!({ "exists": false, "state": {} }));
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|e| PluginError::new(-32000, format!("读取 Playground 状态失败: {e}")))?;
+    let state: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+    Ok(json!({ "exists": true, "state": state }))
+}
+
+pub fn save_state(params: &Value) -> Result<Value, PluginError> {
+    let state = params
+        .get("state")
+        .cloned()
+        .ok_or_else(|| PluginError::new(-32602, "Missing required parameter: state"))?;
+    let path = playground_state_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| PluginError::new(-32000, format!("创建目录失败: {e}")))?;
+    }
+    let text = serde_json::to_string_pretty(&state)
+        .map_err(|e| PluginError::new(-32000, format!("序列化状态失败: {e}")))?;
+    fs::write(&path, text)
+        .map_err(|e| PluginError::new(-32000, format!("保存 Playground 状态失败: {e}")))?;
+    Ok(json!({ "saved": true }))
+}

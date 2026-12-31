@@ -11,9 +11,14 @@ import { buildAppGroups, collectAllDataSources, routeApps } from "./filters.js";
 const LS_SETTINGS = "ybz_pg_settings_v1";
 const LS_CONTEXT = "ybz_pg_context_v1";
 const LS_CONTEXT_META = "ybz_pg_context_meta_v1";
+const LS_CONTEXT_LIST = "ybz_pg_context_list_v1";
 const LS_HISTORY = "ybz_pg_history_v1";
 const LS_PAYLOADS = "ybz_pg_payloads_v1";
 const LS_FIELD_HISTORY = "ybz_pg_field_history_v1";
+const LS_FAVORITES = "ybz_pg_favorites_v1";
+const LS_RECENTS = "ybz_pg_recent_routes_v1";
+const LS_ROUTE_TAGS = "ybz_pg_route_tags_v1";
+const LS_OPEN_TABS = "ybz_pg_open_tabs_v1";
 
 const SENSITIVE_HISTORY_RE =
   /(password|passwd|pwd|secret|token|authorization|apikey|api_key|bearer|credential)/i;
@@ -81,12 +86,134 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   let lastExtracted = $state({});
   let listCandidates = $state([]);
 
+  function migrateLegacyContext(legacyByApp, legacyMetaByApp) {
+    const out = {};
+    for (const [sc, obj] of Object.entries(legacyByApp || {})) {
+      if (!obj || typeof obj !== "object") continue;
+      const meta = legacyMetaByApp?.[sc] || {};
+      out[sc] = Object.entries(obj).map(([k, v], i) => ({
+        id: `cx-${sc}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        key: k,
+        value: v,
+        source: meta[k] || "移行",
+      }));
+    }
+    return out;
+  }
+
+  function loadInitialContextList() {
+    const list = readJson(LS_CONTEXT_LIST, null);
+    if (list && typeof list === "object" && !Array.isArray(list)) return list;
+    return migrateLegacyContext(readJson(LS_CONTEXT, {}), readJson(LS_CONTEXT_META, {}));
+  }
+
+  function buildScopeProjections(entries) {
+    const map = {};
+    const meta = {};
+    const multi = {};
+    for (const item of entries || []) {
+      if (!item || !item.key) continue;
+      if (!(item.key in map)) {
+        map[item.key] = item.value;
+        meta[item.key] = item.source || "";
+      }
+      if (!multi[item.key]) multi[item.key] = [];
+      multi[item.key].push(item);
+    }
+    return { map, meta, multi };
+  }
+
   // Per-App context & history
-  let contextByApp = $state(readJson(LS_CONTEXT, {}));
-  let contextMetaByApp = $state(readJson(LS_CONTEXT_META, {}));
+  let contextListByApp = $state(loadInitialContextList());
   let history = $state(readJson(LS_HISTORY, []));
   let fieldHistory = $state(readJson(LS_FIELD_HISTORY, {}));
   let savedPayloads = readJson(LS_PAYLOADS, {});
+  let favoriteIds = $state(readJson(LS_FAVORITES, []));
+  let recentRouteIds = $state(readJson(LS_RECENTS, []));
+  let routeTags = $state(readJson(LS_ROUTE_TAGS, {}));
+  let openTabIds = $state(readJson(LS_OPEN_TABS, []));
+  let onlyFavorites = $state(false);
+  let onlyRecent = $state(false);
+  let selectedTag = $state("");
+
+  let backendSaveTimer = null;
+  let stateHydrated = false;
+
+  function scheduleBackendSave() {
+    if (!stateHydrated) return;
+    clearTimeout(backendSaveTimer);
+    backendSaveTimer = setTimeout(() => {
+      const payload = {
+        settings: { envId, baseUrl, similarityThreshold },
+        contextListByApp,
+        favoriteIds,
+        recentRouteIds,
+        routeTags,
+        openTabIds,
+        fieldHistory,
+        savedPayloads,
+        history: history.slice(0, 40),
+      };
+      invokeFn("dashboard/playground/state/save", { state: payload }).catch(() => {});
+    }, 250);
+  }
+
+  async function hydrateFromBackend() {
+    try {
+      const res = await invokeFn("dashboard/playground/state/get");
+      if (res?.exists && res?.state && typeof res.state === "object") {
+        const st = res.state;
+        if (st.settings) {
+          if (st.settings.envId) envId = st.settings.envId;
+          if (st.settings.baseUrl) baseUrl = st.settings.baseUrl;
+          if (Number.isFinite(st.settings.similarityThreshold)) {
+            similarityThreshold = st.settings.similarityThreshold;
+          }
+          writeJson(LS_SETTINGS, { envId, baseUrl, similarityThreshold });
+        }
+        if (st.contextListByApp && typeof st.contextListByApp === "object") {
+          contextListByApp = st.contextListByApp;
+          writeJson(LS_CONTEXT_LIST, contextListByApp);
+        }
+        if (Array.isArray(st.favoriteIds)) {
+          favoriteIds = st.favoriteIds;
+          writeJson(LS_FAVORITES, favoriteIds);
+        }
+        if (Array.isArray(st.recentRouteIds)) {
+          recentRouteIds = st.recentRouteIds;
+          writeJson(LS_RECENTS, recentRouteIds);
+        }
+        if (st.routeTags && typeof st.routeTags === "object") {
+          routeTags = st.routeTags;
+          writeJson(LS_ROUTE_TAGS, routeTags);
+        }
+        if (Array.isArray(st.openTabIds)) {
+          openTabIds = st.openTabIds;
+          writeJson(LS_OPEN_TABS, openTabIds);
+        }
+        if (st.fieldHistory && typeof st.fieldHistory === "object") {
+          fieldHistory = st.fieldHistory;
+          writeJson(LS_FIELD_HISTORY, fieldHistory);
+        }
+        if (st.savedPayloads && typeof st.savedPayloads === "object") {
+          savedPayloads = st.savedPayloads;
+          writeJson(LS_PAYLOADS, savedPayloads);
+        }
+        if (Array.isArray(st.history)) {
+          history = st.history;
+          writeJson(LS_HISTORY, history);
+        }
+      } else {
+        stateHydrated = true;
+        scheduleBackendSave();
+        return;
+      }
+    } catch {
+      // keep localStorage fallback
+    } finally {
+      stateHydrated = true;
+    }
+  }
 
   // Derived data
   let routes = $derived(Array.isArray(catalog?.routes) ? catalog.routes : []);
@@ -114,6 +241,27 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     }),
   );
   let selectedRoute = $derived(routes.find((r) => r.id === selectedRouteId) || null);
+  let favoriteSet = $derived(new Set(favoriteIds));
+  let favoriteRoutes = $derived(
+    favoriteIds.map((id) => routes.find((r) => r.id === id)).filter(Boolean),
+  );
+  let recentRoutes = $derived(
+    recentRouteIds.map((id) => routes.find((r) => r.id === id)).filter(Boolean),
+  );
+  let openTabRoutes = $derived(
+    openTabIds.map((id) => routes.find((r) => r.id === id)).filter(Boolean),
+  );
+  let allRouteTags = $derived.by(() => {
+    const counts = new Map();
+    for (const tags of Object.values(routeTags || {})) {
+      for (const tg of tags || []) {
+        counts.set(tg, (counts.get(tg) || 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([name, count]) => ({ name, count }));
+  });
   let activeScope = $derived.by(() => {
     if (selectedApps.size === 1) return [...selectedApps][0];
     if (selectedRoute) return routeApps(selectedRoute)[0] || "GLOBAL";
@@ -121,15 +269,15 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   });
   function findTokenAcrossScopes(preferredScope) {
     const tryScope = (sc) => {
-      const ctx = contextByApp[sc];
-      if (!ctx) return null;
-      const meta = contextMetaByApp[sc] || {};
-      const hit = lookupContextEntry("token", ctx, "", "", meta);
-      return hit ? { value: String(hit.value), source: hit.source, scope: sc } : null;
+      const entries = contextListByApp[sc];
+      if (!entries || entries.length === 0) return null;
+      const proj = buildScopeProjections(entries);
+      const hit = lookupContextEntry("token", proj.map, "", "", proj.meta, { multiCtx: proj.multi });
+      return hit ? { value: String(hit.value), source: hit.source, scope: sc, candidates: hit.candidates } : null;
     };
     const primary = tryScope(preferredScope);
     if (primary) return primary;
-    for (const sc of Object.keys(contextByApp || {})) {
+    for (const sc of Object.keys(contextListByApp || {})) {
       if (sc === preferredScope) continue;
       const hit = tryScope(sc);
       if (hit) return hit;
@@ -137,8 +285,11 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     return null;
   }
 
-  let activeContext = $derived(contextByApp[activeScope] || {});
-  let activeContextMeta = $derived(contextMetaByApp[activeScope] || {});
+  let activeContextEntries = $derived(contextListByApp[activeScope] || []);
+  let activeProj = $derived(buildScopeProjections(activeContextEntries));
+  let activeContext = $derived(activeProj.map);
+  let activeContextMeta = $derived(activeProj.meta);
+  let activeMultiCtx = $derived(activeProj.multi);
   let activeToken = $derived(findTokenAcrossScopes(activeScope)?.value || "");
 
   let fullUrl = $derived.by(() => {
@@ -164,6 +315,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
 
   function persistSettings() {
     writeJson(LS_SETTINGS, { envId, baseUrl, similarityThreshold });
+    scheduleBackendSave();
   }
 
   function setSimilarityThreshold(nextVal) {
@@ -234,6 +386,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   async function loadCatalog() {
     loadingCatalog = true;
     try {
+      await hydrateFromBackend();
       const res = await invokeFn("dashboard/playground/catalog/get");
       const parsed =
         typeof res?.catalogJson === "string"
@@ -257,10 +410,13 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     selectedRouteId = route.id;
     lastResponse = null;
     lastExtracted = {};
+    touchOpenTab(route.id);
 
     const scope = routeApps(route)[0] || "GLOBAL";
-    const scopeCtx = contextByApp[scope] || {};
-    const scopeMeta = contextMetaByApp[scope] || {};
+    const proj = buildScopeProjections(contextListByApp[scope] || []);
+    const scopeCtx = proj.map;
+    const scopeMeta = proj.meta;
+    const scopeMulti = proj.multi;
     const saved = savedPayloads[route.id];
     const nextHints = {};
 
@@ -270,6 +426,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       const hit = lookupContextEntry(p.name, scopeCtx, route.path, p.name, scopeMeta, {
         threshold: similarityThreshold,
         schema: p.schema,
+        multiCtx: scopeMulti,
       });
       if (hit) {
         nextParams[p.name] = String(hit.value);
@@ -278,6 +435,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
           score: hit.score,
           matchType: hit.matchType,
           matchedKey: hit.matchedKey,
+          candidates: hit.candidates,
         };
       } else {
         const prev = saved?.params?.[p.name];
@@ -304,6 +462,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
         score: 1,
         matchType: "exact",
         matchedKey: "token",
+        candidates: tokHit.candidates,
       };
     }
     headersList = baseHeaders;
@@ -319,6 +478,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
             hintsMap: nextHints,
             ctxMeta: scopeMeta,
             threshold: similarityThreshold,
+            multiCtx: scopeMulti,
           });
           bodyText = JSON.stringify(filled, null, 2);
         } else {
@@ -336,6 +496,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
               hintsMap: nextHints,
               ctxMeta: scopeMeta,
               threshold: similarityThreshold,
+              multiCtx: scopeMulti,
             })
           : ex;
       bodyText = filled !== null && filled !== undefined ? JSON.stringify(filled, null, 2) : "";
@@ -368,6 +529,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     const scope = activeScope;
     const ctx = activeContext;
     const meta = activeContextMeta;
+    const multiCtx = activeMultiCtx;
     const nextHints = {};
 
     const nextParams = { ...paramsMap };
@@ -375,6 +537,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       const hit = lookupContextEntry(p.name, ctx, selectedRoute.path, p.name, meta, {
         threshold: similarityThreshold,
         schema: p.schema,
+        multiCtx,
       });
       if (hit) {
         nextParams[p.name] = String(hit.value);
@@ -383,6 +546,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
           score: hit.score,
           matchType: hit.matchType,
           matchedKey: hit.matchedKey,
+          candidates: hit.candidates,
         };
         filledCount += 1;
       }
@@ -403,6 +567,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
         score: 1,
         matchType: "exact",
         matchedKey: "token",
+        candidates: tokHit.candidates,
       };
       filledCount += 1;
     }
@@ -416,6 +581,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
           hintsMap: bodyHints,
           ctxMeta: meta,
           threshold: similarityThreshold,
+          multiCtx,
         });
         bodyText = JSON.stringify(filled, null, 2);
         Object.assign(nextHints, bodyHints);
@@ -428,70 +594,110 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     return filledCount;
   }
 
+  function saveContextList() {
+    writeJson(LS_CONTEXT_LIST, contextListByApp);
+    scheduleBackendSave();
+  }
+
+  function upsertContextEntries(scope, kvObj, source, { appendDuplicate = false } = {}) {
+    const list = [...(contextListByApp[scope] || [])];
+    for (const [rawKey, val] of Object.entries(kvObj || {})) {
+      const k = String(rawKey || "").trim();
+      if (!k) continue;
+      if (appendDuplicate) {
+        const sameVal = list.some((it) => it.key === k && String(it.value) === String(val));
+        if (!sameVal) {
+          list.push({
+            id: `cx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            key: k,
+            value: val,
+            source,
+          });
+        }
+      } else {
+        const sameSrcIdx = list.findIndex((it) => it.key === k && it.source === source);
+        if (sameSrcIdx !== -1) {
+          list[sameSrcIdx] = { ...list[sameSrcIdx], value: val };
+        } else {
+          const sameVal = list.some((it) => it.key === k && String(it.value) === String(val));
+          if (!sameVal) {
+            list.push({
+              id: `cx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              key: k,
+              value: val,
+              source,
+            });
+          }
+        }
+      }
+    }
+    contextListByApp = { ...contextListByApp, [scope]: list };
+    saveContextList();
+  }
+
   function importJsonToContext(parsedObj, mode = "key") {
     const scope = activeScope;
     const data = mode === "all" ? flattenAllJsonLeaves(parsedObj) : extractFromResponse(parsedObj).extracted;
     const keys = Object.keys(data || {});
     if (keys.length === 0) return { count: 0, keys: [] };
-
-    const cur = { ...(contextByApp[scope] || {}), ...data };
-    contextByApp = { ...contextByApp, [scope]: cur };
-    writeJson(LS_CONTEXT, contextByApp);
-
-    const curMeta = { ...(contextMetaByApp[scope] || {}) };
-    for (const k of keys) curMeta[k] = "JSON貼付";
-    contextMetaByApp = { ...contextMetaByApp, [scope]: curMeta };
-    writeJson(LS_CONTEXT_META, contextMetaByApp);
-
+    upsertContextEntries(scope, data, "JSON貼付", { appendDuplicate: true });
     return { count: keys.length, keys };
   }
 
-  function setContextValue(key, value, source = "手動") {
+  function setContextValue(key, value, source = "手動", options = {}) {
     const k = String(key || "").trim();
     if (!k) return;
-    const scope = activeScope;
-    const cur = { ...(contextByApp[scope] || {}), [k]: value };
-    contextByApp = { ...contextByApp, [scope]: cur };
-    writeJson(LS_CONTEXT, contextByApp);
+    upsertContextEntries(activeScope, { [k]: value }, source, {
+      appendDuplicate: Boolean(options?.allowDuplicate),
+    });
+  }
 
-    const curMeta = { ...(contextMetaByApp[scope] || {}), [k]: source };
-    contextMetaByApp = { ...contextMetaByApp, [scope]: curMeta };
-    writeJson(LS_CONTEXT_META, contextMetaByApp);
+  function updateContextEntry(entryId, newValue) {
+    const scope = activeScope;
+    const list = (contextListByApp[scope] || []).map((it) =>
+      it.id === entryId ? { ...it, value: newValue } : it,
+    );
+    contextListByApp = { ...contextListByApp, [scope]: list };
+    saveContextList();
+  }
+
+  function promoteContextEntry(entryId) {
+    const scope = activeScope;
+    const list = [...(contextListByApp[scope] || [])];
+    const idx = list.findIndex((it) => it.id === entryId);
+    if (idx <= 0) return;
+    const [target] = list.splice(idx, 1);
+    const firstSameKey = list.findIndex((it) => it.key === target.key);
+    const insertAt = firstSameKey === -1 ? 0 : firstSameKey;
+    list.splice(insertAt, 0, target);
+    contextListByApp = { ...contextListByApp, [scope]: list };
+    saveContextList();
+  }
+
+  function deleteContextEntry(entryId) {
+    const scope = activeScope;
+    const list = (contextListByApp[scope] || []).filter((it) => it.id !== entryId);
+    contextListByApp = { ...contextListByApp, [scope]: list };
+    saveContextList();
   }
 
   function deleteContextKey(key) {
     const scope = activeScope;
-    const cur = { ...(contextByApp[scope] || {}) };
-    delete cur[key];
-    contextByApp = { ...contextByApp, [scope]: cur };
-    writeJson(LS_CONTEXT, contextByApp);
-
-    const curMeta = { ...(contextMetaByApp[scope] || {}) };
-    delete curMeta[key];
-    contextMetaByApp = { ...contextMetaByApp, [scope]: curMeta };
-    writeJson(LS_CONTEXT_META, contextMetaByApp);
+    const list = (contextListByApp[scope] || []).filter((it) => it.key !== key);
+    contextListByApp = { ...contextListByApp, [scope]: list };
+    saveContextList();
   }
 
   function clearContextScope() {
     const scope = activeScope;
-    contextByApp = { ...contextByApp, [scope]: {} };
-    writeJson(LS_CONTEXT, contextByApp);
-    contextMetaByApp = { ...contextMetaByApp, [scope]: {} };
-    writeJson(LS_CONTEXT_META, contextMetaByApp);
+    contextListByApp = { ...contextListByApp, [scope]: [] };
+    saveContextList();
   }
 
   function applyCandidateToContext(candidate) {
     if (!candidate || typeof candidate !== "object") return;
-    const scope = activeScope;
-    const cur = { ...(contextByApp[scope] || {}), ...candidate };
-    contextByApp = { ...contextByApp, [scope]: cur };
-    writeJson(LS_CONTEXT, contextByApp);
-
     const src = selectedRoute?.operationId || selectedRoute?.path || "リスト選択";
-    const curMeta = { ...(contextMetaByApp[scope] || {}) };
-    for (const k of Object.keys(candidate)) curMeta[k] = src;
-    contextMetaByApp = { ...contextMetaByApp, [scope]: curMeta };
-    writeJson(LS_CONTEXT_META, contextMetaByApp);
+    upsertContextEntries(activeScope, candidate, src, { appendDuplicate: false });
   }
 
   async function sendRequest() {
@@ -541,6 +747,9 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
         body: sendBody,
       });
       lastResponse = res;
+      if (res && res.status >= 200 && res.status < 300) {
+        recordRecentRoute(selectedRoute.id);
+      }
 
       // Auto-extract context variables from JSON response
       if (res?.body) {
@@ -549,18 +758,8 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
           const { extracted, listCandidates: cands } = extractFromResponse(parsed);
           if (Object.keys(extracted).length > 0) {
             lastExtracted = extracted;
-            const scope = activeScope;
-            contextByApp = {
-              ...contextByApp,
-              [scope]: { ...(contextByApp[scope] || {}), ...extracted },
-            };
-            writeJson(LS_CONTEXT, contextByApp);
-
             const src = selectedRoute?.operationId || selectedRoute?.path || "レスポンス";
-            const nextMeta = { ...(contextMetaByApp[scope] || {}) };
-            for (const k of Object.keys(extracted)) nextMeta[k] = src;
-            contextMetaByApp = { ...contextMetaByApp, [scope]: nextMeta };
-            writeJson(LS_CONTEXT_META, contextMetaByApp);
+            upsertContextEntries(activeScope, extracted, src, { appendDuplicate: false });
           }
           if (cands.length > 0) {
             listCandidates = cands;
@@ -585,6 +784,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       };
       history = [entry, ...history].slice(0, 60);
       writeJson(LS_HISTORY, history);
+      scheduleBackendSave();
       return res;
     } finally {
       sending = false;
@@ -624,6 +824,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     if (next.length === prev.length && next.every((v, i) => v === prev[i])) return;
     fieldHistory = { ...fieldHistory, [nk]: next };
     writeJson(LS_FIELD_HISTORY, fieldHistory);
+    scheduleBackendSave();
   }
 
   function recordObjectFields(obj) {
@@ -648,6 +849,90 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     const next = prev.filter((item) => item !== val);
     fieldHistory = { ...fieldHistory, [nk]: next };
     writeJson(LS_FIELD_HISTORY, fieldHistory);
+  }
+
+  function touchOpenTab(routeId) {
+    if (!routeId) return;
+    if (!openTabIds.includes(routeId)) {
+      const nextTabs = [...openTabIds, routeId].slice(-8);
+      openTabIds = nextTabs;
+      writeJson(LS_OPEN_TABS, nextTabs);
+      scheduleBackendSave();
+    }
+  }
+
+  function recordRecentRoute(routeId) {
+    if (!routeId) return;
+    const nextRecents = [routeId, ...recentRouteIds.filter((id) => id !== routeId)].slice(0, 8);
+    recentRouteIds = nextRecents;
+    writeJson(LS_RECENTS, nextRecents);
+    scheduleBackendSave();
+  }
+
+  function closeTab(routeId) {
+    const idx = openTabIds.indexOf(routeId);
+    if (idx === -1) return;
+    const nextTabs = openTabIds.filter((id) => id !== routeId);
+    openTabIds = nextTabs;
+    writeJson(LS_OPEN_TABS, nextTabs);
+    scheduleBackendSave();
+    if (selectedRouteId === routeId && nextTabs.length > 0) {
+      const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)];
+      selectRoute(fallback);
+    }
+  }
+
+  function toggleFavorite(routeId) {
+    if (!routeId) return;
+    if (favoriteIds.includes(routeId)) {
+      favoriteIds = favoriteIds.filter((id) => id !== routeId);
+    } else {
+      favoriteIds = [routeId, ...favoriteIds];
+    }
+    writeJson(LS_FAVORITES, favoriteIds);
+    scheduleBackendSave();
+  }
+
+  function isFavorite(routeId) {
+    return favoriteSet.has(routeId);
+  }
+
+  function addRouteTag(routeId, rawTag) {
+    const tag = String(rawTag || "").trim().replace(/^#/, "");
+    if (!routeId || !tag) return;
+    const prev = Array.isArray(routeTags[routeId]) ? routeTags[routeId] : [];
+    if (prev.includes(tag)) return;
+    routeTags = { ...routeTags, [routeId]: [...prev, tag] };
+    writeJson(LS_ROUTE_TAGS, routeTags);
+    scheduleBackendSave();
+  }
+
+  function removeRouteTag(routeId, tag) {
+    const prev = Array.isArray(routeTags[routeId]) ? routeTags[routeId] : [];
+    const next = prev.filter((t) => t !== tag);
+    const copy = { ...routeTags };
+    if (next.length > 0) copy[routeId] = next;
+    else delete copy[routeId];
+    routeTags = copy;
+    if (selectedTag === tag && !Object.values(copy).some((arr) => arr.includes(tag))) {
+      selectedTag = "";
+    }
+    writeJson(LS_ROUTE_TAGS, copy);
+    scheduleBackendSave();
+  }
+
+  function toggleOnlyFavorites() {
+    onlyFavorites = !onlyFavorites;
+    if (onlyFavorites) onlyRecent = false;
+  }
+
+  function toggleOnlyRecent() {
+    onlyRecent = !onlyRecent;
+    if (onlyRecent) onlyFavorites = false;
+  }
+
+  function setSelectedTag(tag) {
+    selectedTag = selectedTag === tag ? "" : tag;
   }
 
   function clearFieldHistory(fieldName) {
@@ -692,12 +977,24 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     get dataSources() { return dataSources; },
     get groupedData() { return groupedData; },
     get activeScope() { return activeScope; },
+    get activeContextEntries() { return activeContextEntries; },
     get activeContext() { return activeContext; },
     get activeContextMeta() { return activeContextMeta; },
+    get activeMultiCtx() { return activeMultiCtx; },
     get activeToken() { return activeToken; },
     get fullUrl() { return fullUrl; },
     get history() { return history; },
     get fieldHistory() { return fieldHistory; },
+    get favoriteIds() { return favoriteIds; },
+    get favoriteSet() { return favoriteSet; },
+    get favoriteRoutes() { return favoriteRoutes; },
+    get recentRoutes() { return recentRoutes; },
+    get openTabRoutes() { return openTabRoutes; },
+    get routeTags() { return routeTags; },
+    get allRouteTags() { return allRouteTags; },
+    get onlyFavorites() { return onlyFavorites; },
+    get onlyRecent() { return onlyRecent; },
+    get selectedTag() { return selectedTag; },
 
     setEnv,
     setBaseUrl,
@@ -714,6 +1011,9 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     resetBodyToSchema,
     autoFillFromContext,
     setContextValue,
+    updateContextEntry,
+    promoteContextEntry,
+    deleteContextEntry,
     deleteContextKey,
     clearContextScope,
     applyCandidateToContext,
@@ -724,5 +1024,13 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     recordFieldValue,
     removeFieldHistoryValue,
     clearFieldHistory,
+    toggleFavorite,
+    isFavorite,
+    addRouteTag,
+    removeRouteTag,
+    toggleOnlyFavorites,
+    toggleOnlyRecent,
+    setSelectedTag,
+    closeTab,
   };
 }

@@ -989,8 +989,7 @@
 <div
   class="app-shell"
   class:is-monitor-full={activePage === "aws_monitor"}
-  class:has-left-dock={dockOrientation === "vertical" && dockPos.x < 96}
-  class:has-top-dock={dockOrientation === "horizontal" && dockPos.y < 76}
+  class:is-playground-full={activePage === "playground"}
 >
   <nav
     bind:this={dockEl}
@@ -1305,6 +1304,7 @@
     open={configModalOpen}
     {configPath}
     {rawYaml}
+    {config}
     saving={configSaving}
     onClose={() => (configModalOpen = false)}
     onSaveYaml={handleSaveYaml}
@@ -1357,17 +1357,20 @@
     margin: 0;
   }
 
-  .app-shell.has-left-dock {
-    padding-left: 58px;
-  }
-
-  .app-shell.has-top-dock {
-    padding-top: 48px;
-  }
-
   .app-shell.is-monitor-full {
     padding-right: 10px;
     padding-bottom: 10px;
+  }
+
+  .app-shell.is-playground-full {
+    padding: 8px 10px;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .playground-full-wrap {
+    width: 100%;
+    height: 100%;
   }
 
   .monitor-full-wrap {
@@ -1387,11 +1390,27 @@
     max-width: calc(100vw - 8px);
     overflow: auto;
     scrollbar-width: none;
-    background: color-mix(in srgb, var(--panel) 92%, transparent);
-    backdrop-filter: blur(10px);
-    border: 1px solid var(--border);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+    background: color-mix(in srgb, var(--panel) 45%, transparent);
+    backdrop-filter: blur(2px);
+    border: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.08);
+    opacity: 0.28;
+    transition:
+      opacity 0.18s ease,
+      background 0.18s ease,
+      backdrop-filter 0.18s ease,
+      border-color 0.18s ease,
+      box-shadow 0.18s ease;
     user-select: none;
+  }
+
+  .floating-dock:hover,
+  .floating-dock:focus-within {
+    opacity: 1;
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    backdrop-filter: blur(10px);
+    border-color: var(--border);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
   }
 
   .floating-dock::-webkit-scrollbar {
@@ -1399,7 +1418,10 @@
   }
 
   .floating-dock.is-dragging {
-    opacity: 0.92;
+    opacity: 0.94;
+    background: color-mix(in srgb, var(--panel) 94%, transparent);
+    backdrop-filter: blur(10px);
+    border-color: var(--border);
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.36);
   }
 
