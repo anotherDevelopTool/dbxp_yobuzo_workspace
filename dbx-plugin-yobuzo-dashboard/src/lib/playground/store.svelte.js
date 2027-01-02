@@ -7,11 +7,19 @@ import {
   normKey,
 } from "./contextEngine.js";
 import { buildAppGroups, collectAllDataSources, routeApps } from "./filters.js";
+import {
+  extractLoginIdentity,
+  getScopeProfiles,
+  normalizeToken,
+  decodeJwtPayload,
+  upsertAuthProfile,
+} from "./authProfiles.js";
 
 const LS_SETTINGS = "ybz_pg_settings_v1";
 const LS_CONTEXT = "ybz_pg_context_v1";
 const LS_CONTEXT_META = "ybz_pg_context_meta_v1";
 const LS_CONTEXT_LIST = "ybz_pg_context_list_v1";
+const LS_AUTH_PROFILES = "ybz_pg_auth_profiles_v1";
 const LS_HISTORY = "ybz_pg_history_v1";
 const LS_PAYLOADS = "ybz_pg_payloads_v1";
 const LS_FIELD_HISTORY = "ybz_pg_field_history_v1";
@@ -74,6 +82,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
 
   // Selection & editor state
   let selectedRouteId = $state("");
+  let selectedRouteScope = $state("");
   let paramsMap = $state({}); // { [name]: value }
   let headersList = $state([{ key: "Content-Type", value: "application/json", enabled: true }]);
   let bodyText = $state("");
@@ -125,6 +134,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
 
   // Per-App context & history
   let contextListByApp = $state(loadInitialContextList());
+  let authProfilesByScope = $state(readJson(LS_AUTH_PROFILES, {}));
   let history = $state(readJson(LS_HISTORY, []));
   let fieldHistory = $state(readJson(LS_FIELD_HISTORY, {}));
   let savedPayloads = readJson(LS_PAYLOADS, {});
@@ -146,6 +156,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
       const payload = {
         settings: { envId, baseUrl, similarityThreshold },
         contextListByApp,
+        authProfilesByScope,
         favoriteIds,
         recentRouteIds,
         routeTags,
@@ -174,6 +185,10 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
         if (st.contextListByApp && typeof st.contextListByApp === "object") {
           contextListByApp = st.contextListByApp;
           writeJson(LS_CONTEXT_LIST, contextListByApp);
+        }
+        if (st.authProfilesByScope && typeof st.authProfilesByScope === "object") {
+          authProfilesByScope = st.authProfilesByScope;
+          writeJson(LS_AUTH_PROFILES, authProfilesByScope);
         }
         if (Array.isArray(st.favoriteIds)) {
           favoriteIds = st.favoriteIds;
@@ -264,6 +279,9 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   });
   let activeScope = $derived.by(() => {
     if (selectedApps.size === 1) return [...selectedApps][0];
+    if (selectedRouteScope && selectedRoute && routeApps(selectedRoute).includes(selectedRouteScope)) {
+      return selectedRouteScope;
+    }
     if (selectedRoute) return routeApps(selectedRoute)[0] || "GLOBAL";
     return "GLOBAL";
   });
@@ -290,7 +308,10 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
   let activeContext = $derived(activeProj.map);
   let activeContextMeta = $derived(activeProj.meta);
   let activeMultiCtx = $derived(activeProj.multi);
-  let activeToken = $derived(findTokenAcrossScopes(activeScope)?.value || "");
+  let activeProfileInfo = $derived(getScopeProfiles(authProfilesByScope, activeScope, envId));
+  let activeAuthProfile = $derived(activeProfileInfo.activeProfile);
+  let activeAuthProfiles = $derived(activeProfileInfo.profiles);
+  let activeToken = $derived(activeAuthProfile?.token || findTokenAcrossScopes(activeScope)?.value || "");
 
   let fullUrl = $derived.by(() => {
     if (!selectedRoute) return baseUrl;
@@ -401,18 +422,20 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     }
   }
 
-  function selectRoute(routeOrId) {
+  function selectRoute(routeOrId, preferredScope = "") {
     const route =
       typeof routeOrId === "string"
         ? routes.find((r) => r.id === routeOrId)
         : routeOrId;
     if (!route) return;
     selectedRouteId = route.id;
+    const apps = routeApps(route);
+    selectedRouteScope = preferredScope && apps.includes(preferredScope) ? preferredScope : "";
     lastResponse = null;
     lastExtracted = {};
     touchOpenTab(route.id);
 
-    const scope = routeApps(route)[0] || "GLOBAL";
+    const scope = selectedRouteScope || apps[0] || "GLOBAL";
     const proj = buildScopeProjections(contextListByApp[scope] || []);
     const scopeCtx = proj.map;
     const scopeMeta = proj.meta;
@@ -599,6 +622,132 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     scheduleBackendSave();
   }
 
+  function saveAuthProfiles() {
+    writeJson(LS_AUTH_PROFILES, authProfilesByScope);
+    scheduleBackendSave();
+  }
+
+  function syncTokenToContextTop(scope, token, sourceLabel) {
+    const cleanTok = normalizeToken(token);
+    if (!cleanTok) return;
+    const list = [...(contextListByApp[scope] || [])].filter(
+      (it) => !(it && String(it.key || "").toLowerCase() === "token" && String(it.value || "") === cleanTok),
+    );
+    list.unshift({
+      id: `cx-tok-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      key: "token",
+      value: cleanTok,
+      source: sourceLabel || "登录会话",
+    });
+    contextListByApp = { ...contextListByApp, [scope]: list };
+    writeJson(LS_CONTEXT_LIST, contextListByApp);
+  }
+
+  function applyAuthHeaderToEditor(token) {
+    const cleanTok = normalizeToken(token);
+    if (!cleanTok) return;
+    const bearer = `Bearer ${cleanTok}`;
+    const idx = headersList.findIndex((h) => h.key.toLowerCase() === "authorization");
+    if (idx >= 0) {
+      headersList = headersList.map((h, i) => (i === idx ? { ...h, value: bearer, enabled: true } : h));
+    } else if (selectedRoute && selectedRoute.requiresAuth !== false) {
+      headersList = [...headersList, { key: "Authorization", value: bearer, enabled: true }];
+    }
+  }
+
+  function switchAuthProfile(profileId, scope = activeScope) {
+    const bucket = authProfilesByScope?.[scope];
+    if (!bucket || !Array.isArray(bucket.profiles)) return false;
+    const target = bucket.profiles.find((p) => p.id === profileId);
+    if (!target) return false;
+    authProfilesByScope = {
+      ...authProfilesByScope,
+      [scope]: { ...bucket, activeProfileId: target.id },
+    };
+    saveAuthProfiles();
+    syncTokenToContextTop(scope, target.token, `账号:${target.label || target.accountKey}`);
+    applyAuthHeaderToEditor(target.token);
+    scheduleBackendSave();
+    return true;
+  }
+
+  function renameAuthProfile(profileId, newLabel, scope = activeScope) {
+    const label = String(newLabel || "").trim();
+    if (!label) return;
+    const bucket = authProfilesByScope?.[scope];
+    if (!bucket || !Array.isArray(bucket.profiles)) return;
+    const nextProfiles = bucket.profiles.map((p) =>
+      p.id === profileId ? { ...p, label, customLabel: true } : p,
+    );
+    authProfilesByScope = {
+      ...authProfilesByScope,
+      [scope]: { ...bucket, profiles: nextProfiles },
+    };
+    saveAuthProfiles();
+  }
+
+  function togglePinAuthProfile(profileId, scope = activeScope) {
+    const bucket = authProfilesByScope?.[scope];
+    if (!bucket || !Array.isArray(bucket.profiles)) return;
+    const nextProfiles = bucket.profiles.map((p) =>
+      p.id === profileId ? { ...p, pinned: !p.pinned } : p,
+    );
+    authProfilesByScope = {
+      ...authProfilesByScope,
+      [scope]: { ...bucket, profiles: nextProfiles },
+    };
+    saveAuthProfiles();
+  }
+
+  function deleteAuthProfile(profileId, scope = activeScope) {
+    const bucket = authProfilesByScope?.[scope];
+    if (!bucket || !Array.isArray(bucket.profiles)) return;
+    const nextProfiles = bucket.profiles.filter((p) => p.id !== profileId);
+    const nextActive =
+      bucket.activeProfileId === profileId
+        ? nextProfiles[0]?.id || ""
+        : bucket.activeProfileId;
+    authProfilesByScope = {
+      ...authProfilesByScope,
+      [scope]: { activeProfileId: nextActive, profiles: nextProfiles },
+    };
+    saveAuthProfiles();
+    const newActive = nextProfiles.find((p) => p.id === nextActive);
+    if (newActive) {
+      syncTokenToContextTop(scope, newActive.token, `账号:${newActive.label || newActive.accountKey}`);
+      applyAuthHeaderToEditor(newActive.token);
+    }
+  }
+
+  function addManualAuthProfile({ label, token, accountKey }, scope = activeScope) {
+    const cleanTok = normalizeToken(token);
+    if (!cleanTok) return false;
+    const claims = decodeJwtPayload(cleanTok) || {};
+    const acct = String(accountKey || claims.email || claims.phone_number || claims.sub || `manual-${cleanTok.slice(0, 6)}`).trim();
+    const finalLabel = String(label || acct).trim();
+    const expiresAt = Number.isFinite(claims.exp) ? new Date(Number(claims.exp) * 1000).toISOString() : "";
+    const incoming = {
+      id: `prof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      label: finalLabel,
+      customLabel: Boolean(label && label.trim()),
+      pinned: false,
+      accountKey: acct,
+      envId: envId || "custom",
+      token: cleanTok,
+      userId: String(claims.user_id || claims.sub || ""),
+      role: String(claims.role || ""),
+      loginApi: "手动添加",
+      loggedInAt: new Date().toISOString(),
+      expiresAt,
+      extra: {},
+    };
+    authProfilesByScope = upsertAuthProfile(authProfilesByScope, scope, incoming);
+    saveAuthProfiles();
+    syncTokenToContextTop(scope, cleanTok, `账号:${finalLabel}`);
+    applyAuthHeaderToEditor(cleanTok);
+    return true;
+  }
+
   function upsertContextEntries(scope, kvObj, source, { appendDuplicate = false } = {}) {
     const list = [...(contextListByApp[scope] || [])];
     for (const [rawKey, val] of Object.entries(kvObj || {})) {
@@ -751,7 +900,7 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
         recordRecentRoute(selectedRoute.id);
       }
 
-      // Auto-extract context variables from JSON response
+      // Auto-extract context variables & multi-user auth profile from JSON response
       if (res?.body) {
         try {
           const parsed = JSON.parse(res.body);
@@ -760,6 +909,19 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
             lastExtracted = extracted;
             const src = selectedRoute?.operationId || selectedRoute?.path || "レスポンス";
             upsertContextEntries(activeScope, extracted, src, { appendDuplicate: false });
+          }
+          if (res.status >= 200 && res.status < 300) {
+            const prof = extractLoginIdentity({
+              route: selectedRoute,
+              bodyText,
+              responseJson: parsed,
+              envId,
+            });
+            if (prof) {
+              authProfilesByScope = upsertAuthProfile(authProfilesByScope, activeScope, prof);
+              saveAuthProfiles();
+              syncTokenToContextTop(activeScope, prof.token, `账号:${prof.label || prof.accountKey}`);
+            }
           }
           if (cands.length > 0) {
             listCandidates = cands;
@@ -981,6 +1143,9 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     get activeContext() { return activeContext; },
     get activeContextMeta() { return activeContextMeta; },
     get activeMultiCtx() { return activeMultiCtx; },
+    get authProfilesByScope() { return authProfilesByScope; },
+    get activeAuthProfile() { return activeAuthProfile; },
+    get activeAuthProfiles() { return activeAuthProfiles; },
     get activeToken() { return activeToken; },
     get fullUrl() { return fullUrl; },
     get history() { return history; },
@@ -1016,6 +1181,11 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     deleteContextEntry,
     deleteContextKey,
     clearContextScope,
+    switchAuthProfile,
+    renameAuthProfile,
+    togglePinAuthProfile,
+    deleteAuthProfile,
+    addManualAuthProfile,
     applyCandidateToContext,
     sendRequest,
     replayHistory,

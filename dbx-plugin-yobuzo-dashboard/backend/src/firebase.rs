@@ -17,13 +17,32 @@ use sha2::Sha256;
 const FCM_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
-fn build_https_agent() -> Result<ureq::Agent, String> {
+fn build_https_agent_for(url: &str) -> Result<ureq::Agent, String> {
     let connector = native_tls::TlsConnector::new()
         .map_err(|e| format!("初始化 TLS 连接器失败: {e}"))?;
-    Ok(ureq::AgentBuilder::new()
+    let mut builder = ureq::AgentBuilder::new()
         .tls_connector(Arc::new(connector))
-        .timeout(std::time::Duration::from_secs(20))
-        .build())
+        .timeout(std::time::Duration::from_secs(20));
+    if let Some(proxy_url) = crate::playground::detect_proxy_for_url(url) {
+        if let Ok(proxy) = ureq::Proxy::new(&proxy_url) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    Ok(builder.build())
+}
+
+fn build_https_agent() -> Result<ureq::Agent, String> {
+    build_https_agent_for(DEFAULT_TOKEN_URI)
+}
+
+pub fn resolve_credentials(fallback: &str) -> String {
+    if let Ok(loaded) = crate::config::load_config() {
+        let from_yaml = loaded.config.presets.firebase.credentials_path.trim();
+        if !from_yaml.is_empty() {
+            return from_yaml.to_string();
+        }
+    }
+    fallback.trim().to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1115,4 +1134,189 @@ pub fn templates_for_app(app: &str) -> Vec<FcmTemplate> {
 pub fn find_template(template_id: &str) -> Option<FcmTemplate> {
     let target = template_id.trim();
     all_templates().into_iter().find(|t| t.id == target)
+}
+
+/// Calls Firebase Identity Toolkit REST API Step 1: sendVerificationCode.
+/// With Firebase "Phone numbers for testing", no real SMS is sent.
+pub fn send_phone_verification_code(web_api_key: &str, phone_number: &str) -> Value {
+    let mut logs = Vec::new();
+    let api_key = web_api_key.trim();
+    let phone = phone_number.trim();
+    if api_key.is_empty() {
+        return json!({
+            "success": false,
+            "error": "请填写 Firebase Web API Key",
+            "logs": logs
+        });
+    }
+    if phone.is_empty() {
+        return json!({
+            "success": false,
+            "error": "请填写 E.164 格式测试手机号（如 +819012345678）",
+            "logs": logs
+        });
+    }
+
+    let url = format!(
+        "https://identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode?key={api_key}"
+    );
+    push_log(&mut logs, "info", format!("Step 1: POST accounts:sendVerificationCode ({phone})"));
+    let agent = match build_https_agent_for(&url) {
+        Ok(a) => a,
+        Err(e) => {
+            push_log(&mut logs, "error", &e);
+            return json!({ "success": false, "error": e, "logs": logs });
+        }
+    };
+
+    let body = json!({ "phoneNumber": phone });
+    let start = Instant::now();
+    match agent
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .send_json(body)
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let elapsed = start.elapsed().as_millis() as u64;
+            let text = resp.into_string().unwrap_or_default();
+            let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+            let session_info = parsed
+                .get("sessionInfo")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            push_log(
+                &mut logs,
+                "info",
+                format!("Step 1 成功 ({status}, {elapsed}ms), 已获取 sessionInfo"),
+            );
+            json!({
+                "success": !session_info.is_empty(),
+                "status": status,
+                "elapsedMs": elapsed,
+                "sessionInfo": session_info,
+                "logs": logs,
+                "raw": parsed
+            })
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            let text = resp.into_string().unwrap_or_default();
+            let msg = format!("sendVerificationCode 失败 (HTTP {code}, {elapsed}ms): {text}");
+            push_log(&mut logs, "error", &msg);
+            json!({ "success": false, "status": code, "error": msg, "logs": logs })
+        }
+        Err(e) => {
+            let msg = format!("请求 Firebase Identity Toolkit 失败: {e}");
+            push_log(&mut logs, "error", &msg);
+            json!({ "success": false, "error": msg, "logs": logs })
+        }
+    }
+}
+
+/// Calls Firebase Identity Toolkit REST API Step 2: signInWithPhoneNumber.
+pub fn sign_in_with_phone_number(web_api_key: &str, session_info: &str, code: &str) -> Value {
+    let mut logs = Vec::new();
+    let api_key = web_api_key.trim();
+    let sess = session_info.trim();
+    let sms_code = code.trim();
+    if api_key.is_empty() || sess.is_empty() || sms_code.is_empty() {
+        return json!({
+            "success": false,
+            "error": "webApiKey / sessionInfo / code 均为必填",
+            "logs": logs
+        });
+    }
+
+    let url = format!(
+        "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPhoneNumber?key={api_key}"
+    );
+    push_log(&mut logs, "info", "Step 2: POST accounts:signInWithPhoneNumber");
+    let agent = match build_https_agent_for(&url) {
+        Ok(a) => a,
+        Err(e) => {
+            push_log(&mut logs, "error", &e);
+            return json!({ "success": false, "error": e, "logs": logs });
+        }
+    };
+
+    let body = json!({
+        "sessionInfo": sess,
+        "code": sms_code
+    });
+    let start = Instant::now();
+    match agent
+        .post(&url)
+        .set("Content-Type", "application/json")
+        .send_json(body)
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let elapsed = start.elapsed().as_millis() as u64;
+            let text = resp.into_string().unwrap_or_default();
+            let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
+            let id_token = parsed
+                .get("idToken")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            push_log(
+                &mut logs,
+                "info",
+                format!("Step 2 成功 ({status}, {elapsed}ms), 已获取 idToken (len={})", id_token.len()),
+            );
+            json!({
+                "success": !id_token.is_empty(),
+                "status": status,
+                "elapsedMs": elapsed,
+                "idToken": id_token,
+                "refreshToken": parsed.get("refreshToken").cloned().unwrap_or(Value::Null),
+                "expiresIn": parsed.get("expiresIn").cloned().unwrap_or(Value::Null),
+                "localId": parsed.get("localId").cloned().unwrap_or(Value::Null),
+                "phoneNumber": parsed.get("phoneNumber").cloned().unwrap_or(Value::Null),
+                "logs": logs
+            })
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let elapsed = start.elapsed().as_millis() as u64;
+            let text = resp.into_string().unwrap_or_default();
+            let msg = format!("signInWithPhoneNumber 失败 (HTTP {code}, {elapsed}ms): {text}");
+            push_log(&mut logs, "error", &msg);
+            json!({ "success": false, "status": code, "error": msg, "logs": logs })
+        }
+        Err(e) => {
+            let msg = format!("请求 Firebase Identity Toolkit 失败: {e}");
+            push_log(&mut logs, "error", &msg);
+            json!({ "success": false, "error": msg, "logs": logs })
+        }
+    }
+}
+
+/// Convenience 1-click flow: sendVerificationCode -> signInWithPhoneNumber -> idToken.
+pub fn fetch_phone_id_token(web_api_key: &str, phone_number: &str, code: &str) -> Value {
+    let mut all_logs: Vec<Value> = Vec::new();
+    let step1 = send_phone_verification_code(web_api_key, phone_number);
+    if let Some(arr) = step1.get("logs").and_then(Value::as_array) {
+        all_logs.extend(arr.iter().cloned());
+    }
+    if !step1.get("success").and_then(Value::as_bool).unwrap_or(false) {
+        return json!({
+            "success": false,
+            "step": 1,
+            "error": step1.get("error").cloned().unwrap_or(json!("Step 1 失败")),
+            "logs": all_logs
+        });
+    }
+    let session_info = step1
+        .get("sessionInfo")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut step2 = sign_in_with_phone_number(web_api_key, session_info, code);
+    if let Some(arr) = step2.get("logs").and_then(Value::as_array) {
+        all_logs.extend(arr.iter().cloned());
+    }
+    step2["sessionInfo"] = json!(session_info);
+    step2["logs"] = Value::Array(all_logs);
+    step2
 }

@@ -66,6 +66,7 @@
     if (!Array.isArray(c.presets.salesforce.pinnedAliases)) c.presets.salesforce.pinnedAliases = [];
     if (!Array.isArray(c.presets.salesforce.customLoginUrls)) c.presets.salesforce.customLoginUrls = [];
     if (!Array.isArray(c.presets.salesforce.quickPaths)) c.presets.salesforce.quickPaths = [];
+    if (!c.presets.firebase || typeof c.presets.firebase !== "object") c.presets.firebase = {};
     if (!c.monitorBoards || typeof c.monitorBoards !== "object") c.monitorBoards = {};
     if (!c.playground || typeof c.playground !== "object") c.playground = {};
     if (!c.playground.paths || typeof c.playground.paths !== "object") c.playground.paths = {};
@@ -279,6 +280,11 @@
                 badge: `${c.presets?.salesforce?.quickPaths?.length ?? 0}`,
               },
             ],
+          },
+          {
+            id: "presets.firebase",
+            label: "Firebase",
+            badge: c.presets?.firebase?.credentialsPath ? "YAML" : "",
           },
         ],
       },
@@ -1209,6 +1215,55 @@
                     </div>
                   </div>
                 {/each}
+              </div>
+
+            <!-- 3e. FIREBASE -->
+            {:else if selectedPath === "presets.firebase"}
+              <div class="ym-pane-head">
+                <div>
+                  <h4>Firebase 预设 <code>presets.firebase</code></h4>
+                  <p>优先从此处读取证书文件路径（留空时回退到 Connection 设置）</p>
+                </div>
+              </div>
+              <div class="ym-form-card">
+                <div class="ym-form-grid">
+                  <label class="ym-form-field ym-form-wide">
+                    <span>证书 JSON 路径 <code>credentialsPath</code>（多环境用 <code>;</code> 或换行分隔，支持 <code>env=路径</code>）</span>
+                    <input
+                      class="input ym-mono"
+                      value={draftConfig.presets.firebase?.credentialsPath ?? ""}
+                      placeholder="yobuzo-app=C:\path\to\app.json;yobuzo-dev=C:\path\to\dev.json"
+                      oninput={(e) => mutateConfig((c) => (c.presets.firebase.credentialsPath = e.currentTarget.value))}
+                    />
+                  </label>
+                  <label class="ym-form-field ym-form-wide">
+                    <span>Web API Key <code>webApiKey</code>（供手机测试号换取 idToken）</span>
+                    <input
+                      class="input ym-mono"
+                      value={draftConfig.presets.firebase?.webApiKey ?? ""}
+                      placeholder="AIzaSy..."
+                      oninput={(e) => mutateConfig((c) => (c.presets.firebase.webApiKey = e.currentTarget.value))}
+                    />
+                  </label>
+                  <label class="ym-form-field">
+                    <span>默认测试手机号 <code>testPhone</code></span>
+                    <input
+                      class="input ym-mono"
+                      value={draftConfig.presets.firebase?.testPhone ?? ""}
+                      placeholder="+819012345678"
+                      oninput={(e) => mutateConfig((c) => (c.presets.firebase.testPhone = e.currentTarget.value))}
+                    />
+                  </label>
+                  <label class="ym-form-field">
+                    <span>默认固定验证码 <code>testCode</code></span>
+                    <input
+                      class="input ym-mono"
+                      value={draftConfig.presets.firebase?.testCode ?? ""}
+                      placeholder="123456"
+                      oninput={(e) => mutateConfig((c) => (c.presets.firebase.testCode = e.currentTarget.value))}
+                    />
+                  </label>
+                </div>
               </div>
 
             <!-- 3d. SALESFORCE -->

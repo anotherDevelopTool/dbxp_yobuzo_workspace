@@ -6,6 +6,7 @@ mod locust;
 mod mcp;
 mod monitor;
 mod playground;
+mod playground_mcp;
 mod plugin;
 mod process_util;
 mod proxy;

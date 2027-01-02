@@ -365,11 +365,97 @@
   let {
     envs = [],
     loading = false,
+    source = "connection",
+    preset = {},
     onRefreshEnvs,
     onFetchToken,
     onSendFcm,
+    onSendPhoneCode,
+    onSignInPhone,
+    onFetchIdToken,
+    onPushIdToken,
     onCopyText,
   } = $props();
+
+  let fbMainTab = $state("fcm"); // "fcm" | "phone"
+  let webApiKey = $state("");
+  let testPhone = $state("");
+  let testCode = $state("");
+  let phoneSessionInfo = $state("");
+  let phoneIdToken = $state("");
+  let phoneMeta = $state(null);
+  let phoneBusy = $state(false);
+  let phoneError = $state("");
+  let phoneLogs = $state([]);
+
+  $effect(() => {
+    if (!webApiKey && preset?.webApiKey) webApiKey = preset.webApiKey;
+    if (!testPhone && preset?.testPhone) testPhone = preset.testPhone;
+    if (!testCode && preset?.testCode) testCode = preset.testCode;
+  });
+
+  async function runOneClickPhoneIdToken() {
+    if (!onFetchIdToken) return;
+    phoneBusy = true;
+    phoneError = "";
+    phoneLogs = [];
+    try {
+      const res = await onFetchIdToken({ webApiKey, phoneNumber: testPhone, code: testCode });
+      phoneLogs = Array.isArray(res?.logs) ? res.logs : [];
+      if (res?.sessionInfo) phoneSessionInfo = res.sessionInfo;
+      if (res?.success && res?.idToken) {
+        phoneIdToken = res.idToken;
+        phoneMeta = {
+          phoneNumber: res.phoneNumber || testPhone,
+          localId: res.localId || "",
+          expiresIn: res.expiresIn || "3600",
+        };
+      } else {
+        phoneError = res?.error || "获取 idToken 失败";
+      }
+    } finally {
+      phoneBusy = false;
+    }
+  }
+
+  async function runStep1SendCode() {
+    if (!onSendPhoneCode) return;
+    phoneBusy = true;
+    phoneError = "";
+    try {
+      const res = await onSendPhoneCode({ webApiKey, phoneNumber: testPhone });
+      phoneLogs = [...phoneLogs, ...(Array.isArray(res?.logs) ? res.logs : [])];
+      if (res?.success && res?.sessionInfo) {
+        phoneSessionInfo = res.sessionInfo;
+      } else {
+        phoneError = res?.error || "Step 1 发送失败";
+      }
+    } finally {
+      phoneBusy = false;
+    }
+  }
+
+  async function runStep2SignIn() {
+    if (!onSignInPhone) return;
+    phoneBusy = true;
+    phoneError = "";
+    try {
+      const res = await onSignInPhone({ webApiKey, sessionInfo: phoneSessionInfo, code: testCode });
+      phoneLogs = [...phoneLogs, ...(Array.isArray(res?.logs) ? res.logs : [])];
+      if (res?.success && res?.idToken) {
+        phoneIdToken = res.idToken;
+        phoneMeta = {
+          phoneNumber: res.phoneNumber || testPhone,
+          localId: res.localId || "",
+          expiresIn: res.expiresIn || "3600",
+        };
+      } else {
+        phoneError = res?.error || "Step 2 登录失败";
+      }
+    } finally {
+      phoneBusy = false;
+    }
+  }
 
   let activeEnvId = $state("");
   let tokenStateMap = $state({});
@@ -629,33 +715,146 @@
 </script>
 
 <div class="section-body">
+  <div class="fb-main-tabs" role="tablist" aria-label="Firebase 功能切换">
+    <button
+      type="button"
+      role="tab"
+      aria-selected={fbMainTab === "fcm"}
+      class="fb-main-tab"
+      class:active={fbMainTab === "fcm"}
+      onclick={() => (fbMainTab = "fcm")}
+    >
+      FCM 推送消息 ({envs.length})
+    </button>
+    <button
+      type="button"
+      role="tab"
+      aria-selected={fbMainTab === "phone"}
+      class="fb-main-tab"
+      class:active={fbMainTab === "phone"}
+      onclick={() => (fbMainTab = "phone")}
+    >
+      手机测试号换取 idToken
+    </button>
+  </div>
+
+  {#if fbMainTab === "phone"}
+    <!-- Firebase Identity Toolkit Phone Auth -> idToken Helper -->
+    <div class="fb-phone-card">
+      <div class="fb-phone-head">
+        <strong>📱 手机测试号换取 <code>idToken</code>（Identity Toolkit REST API）</strong>
+        <span class="fb-phone-sub">供 <code>POST /api/v1/app/common/login</code> 使用，需在 Firebase Console 绑定测试手机号</span>
+      </div>
+
+      <div class="fb-phone-body">
+        <div class="fb-phone-grid">
+          <label class="fb-pf fb-pf-wide">
+            <span>Firebase Web API Key</span>
+            <input class="input" bind:value={webApiKey} placeholder="AIzaSy...（也可在 dashboard.yaml 的 presets.firebase.webApiKey 中配置）" />
+          </label>
+          <label class="fb-pf">
+            <span>测试手机号 (E.164)</span>
+            <input class="input" bind:value={testPhone} placeholder="+819012345678" />
+          </label>
+          <label class="fb-pf">
+            <span>固定验证码</span>
+            <input class="input" bind:value={testCode} placeholder="123456" />
+          </label>
+        </div>
+
+        <div class="fb-phone-actions">
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            disabled={phoneBusy || !webApiKey.trim() || !testPhone.trim() || !testCode.trim()}
+            onclick={runOneClickPhoneIdToken}
+          >
+            {phoneBusy ? "请求中..." : "一键换取 idToken"}
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            disabled={phoneBusy || !webApiKey.trim() || !testPhone.trim()}
+            onclick={runStep1SendCode}
+          >
+            1. 发送验证码 (sendVerificationCode)
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            disabled={phoneBusy || !phoneSessionInfo.trim() || !testCode.trim()}
+            onclick={runStep2SignIn}
+          >
+            2. 换取 idToken (signInWithPhoneNumber)
+          </button>
+        </div>
+
+        {#if phoneError}
+          <div class="fb-phone-err">⚠ {phoneError}</div>
+        {/if}
+
+        {#if phoneSessionInfo}
+          <div class="fb-phone-kv">
+            <span class="fb-kv-label">sessionInfo</span>
+            <code class="fb-kv-val">{phoneSessionInfo}</code>
+          </div>
+        {/if}
+
+        {#if phoneIdToken}
+          <div class="fb-idtoken-box">
+            <div class="fb-idtoken-head">
+              <span class="badge-ok">✓ 已获取 idToken</span>
+              {#if phoneMeta}
+                <span class="hint">{phoneMeta.phoneNumber} · 有效 {phoneMeta.expiresIn}s · uid: {phoneMeta.localId}</span>
+              {/if}
+              <div class="fb-idtoken-btns">
+                <button type="button" class="btn btn-ghost btn-sm" onclick={() => onCopyText?.(phoneIdToken, "idToken")}>
+                  复制 idToken
+                </button>
+                {#if onPushIdToken}
+                  <button type="button" class="btn btn-primary btn-sm" onclick={() => onPushIdToken(phoneIdToken, "YOBUZO_PLUS")}>
+                    写入 Playground (YOBUZO_PLUS)
+                  </button>
+                {/if}
+              </div>
+            </div>
+            <textarea class="fb-idtoken-ta" readonly rows="3" value={phoneIdToken}></textarea>
+          </div>
+        {/if}
+
+        {#if phoneLogs.length > 0}
+          <pre class="fb-phone-logs">{phoneLogs.map((l) => `[${l.timestamp}] [${l.level}] ${l.message}`).join("\n")}</pre>
+        {/if}
+      </div>
+    </div>
+  {:else}
   <div class="toolbar-row">
     <span class="hint">
-      共 {envs.length} 个环境（在 Connection 的「Firebase 证书文件路径」中配置多个 JSON 文件即可区分环境）
+      共 {envs.length} 个环境（来源：<strong>{source === "yaml" ? "dashboard.yaml (presets.firebase.credentialsPath)" : "Connection 兜底"}</strong>）
     </span>
     <div class="toolbar-actions">
       <button
-        class="btn btn-primary btn-sm btn-icon-sq"
+        class="btn btn-primary btn-sm fb-icon-label"
         onclick={fetchAllTokens}
         disabled={loading || envs.length === 0}
         title={t("fbFetchAllTokens")}
-        aria-label={t("fbFetchAllTokens")}
       >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
         </svg>
+        <span>{t("fbFetchAllTokens")}</span>
       </button>
       <button
-        class="btn btn-ghost btn-sm btn-icon-sq"
+        class="btn btn-ghost btn-sm fb-icon-label"
         onclick={onRefreshEnvs}
         disabled={loading}
         title={t("fbRefreshEnvs")}
-        aria-label={t("fbRefreshEnvs")}
       >
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           <path d="M21 3v6h-6" />
         </svg>
+        <span>{t("fbRefreshEnvs")}</span>
       </button>
     </div>
   </div>
@@ -709,9 +908,9 @@
             <span>{t("prodFirebaseWarn")}</span>
           </div>
         {/if}
-        <div class="subcard">
+        <div class="subcard fb-card-env" class:has-token={Boolean(activeTokenState.accessToken)}>
           <div class="subcard-head">
-            <div>
+            <div class="fb-env-title">
               <strong>{activeEnv.envName}</strong>
               {#if activeEnv.projectId}
                 <span class="tag">Project: {activeEnv.projectId}</span>
@@ -722,27 +921,25 @@
             </div>
             <div class="subcard-actions">
               <button
-                class="btn btn-primary btn-sm btn-icon-sq"
+                class="btn btn-primary btn-sm fb-icon-label"
                 onclick={() => fetchTokenForEnv(activeEnv)}
                 disabled={!activeEnv.valid || activeTokenState.loading}
-                title={activeTokenState.accessToken ? t("fbRefreshToken") : t("fbFetchToken")}
-                aria-label={activeTokenState.accessToken ? t("fbRefreshToken") : t("fbFetchToken")}
               >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
                 </svg>
+                <span>{activeTokenState.accessToken ? t("fbRefreshToken") : t("fbFetchToken")}</span>
               </button>
               {#if activeTokenState.accessToken}
                 <button
-                  class="btn btn-ghost btn-sm btn-icon-sq"
+                  class="btn btn-ghost btn-sm fb-icon-label"
                   onclick={() => onCopyText(activeTokenState.accessToken)}
-                  title={t("fbCopyToken")}
-                  aria-label={t("fbCopyToken")}
                 >
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="9" y="9" width="13" height="13" rx="2" />
                     <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
                   </svg>
+                  <span>{t("fbCopyToken")}</span>
                 </button>
               {/if}
             </div>
@@ -781,7 +978,7 @@
           {/if}
         </div>
 
-        <div class="subcard">
+        <div class="subcard fb-card-tpl">
           <div class="subcard-head">
             <div class="tpl-head-left">
               <strong>推送消息模板一览（{envApp === "yobuzo-dev" ? "司机端 Plus · yobuzo-dev" : "预约 App · yobuzo-app"}，共 {visibleTemplates.length} 种）</strong>
@@ -817,19 +1014,18 @@
         </div>
 
         <div class="two-col">
-          <div class="subcard">
+          <div class="subcard fb-card-send">
             <div class="subcard-head">
               <strong>FCM v1 (messages:send)</strong>
               <button
-                class="btn btn-ghost btn-sm btn-icon-sq"
+                class="btn btn-ghost btn-sm fb-icon-label"
                 onclick={() => formatJson(activeEnv.id)}
-                title={t("fbFormatJson")}
-                aria-label={t("fbFormatJson")}
               >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M8 5a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2" />
                   <path d="M16 5a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2" />
                 </svg>
+                <span>{t("fbFormatJson")}</span>
               </button>
             </div>
 
@@ -887,16 +1083,15 @@
 
             <div class="send-bar">
               <button
-                class="btn btn-primary btn-icon-sq"
+                class="btn btn-primary fb-icon-label fb-send-btn"
                 onclick={() => handleSend(activeEnv)}
                 disabled={!activeEnv.valid || activeSendState.loading}
-                title={activeSendState.loading ? t("fbSending") : t("fbSend")}
-                aria-label={t("fbSend")}
               >
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="22" y1="2" x2="11" y2="13" />
                   <polygon points="22 2 15 22 11 13 2 9 22 2" />
                 </svg>
+                <span>{activeSendState.loading ? t("fbSending") : t("fbSend")}</span>
               </button>
               {#if activeSendState.status}
                 <span class={activeSendState.success ? "badge-ok" : "badge-err"}>
@@ -918,19 +1113,18 @@
             {/if}
           </div>
 
-          <div class="subcard log-card">
+          <div class="subcard log-card fb-card-log">
             <div class="subcard-head">
               <strong>Logs ({activeLogs.length})</strong>
               <button
-                class="btn btn-ghost btn-sm btn-icon-sq"
+                class="btn btn-ghost btn-sm fb-icon-label"
                 onclick={() => clearLogs(activeEnv.id)}
-                title={t("fbClearLogs")}
-                aria-label={t("fbClearLogs")}
               >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="3 6 5 6 21 6" />
                   <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                 </svg>
+                <span>{t("fbClearLogs")}</span>
               </button>
             </div>
             <div class="log-list">
@@ -950,6 +1144,7 @@
         </div>
       </div>
     {/if}
+  {/if}
   {/if}
 </div>
 
@@ -1328,5 +1523,193 @@
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
     margin-left: 6px;
+  }
+  .fb-card-env {
+    border-left: 3px solid #3b82f6;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  }
+  .fb-card-env.has-token {
+    border-left-color: #10b981;
+  }
+  .fb-card-tpl {
+    border-left: 3px solid #8b5cf6;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  }
+  .fb-card-send {
+    border-left: 3px solid #0ea5e9;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  }
+  .fb-card-log {
+    border-left: 3px solid #64748b;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  }
+  .fb-env-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .fb-icon-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .fb-send-btn {
+    padding: 6px 14px;
+    font-weight: 600;
+  }
+  .fb-main-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    align-self: flex-start;
+  }
+  .fb-main-tab {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 5px 14px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .fb-main-tab:hover {
+    color: var(--text);
+  }
+  .fb-main-tab.active {
+    background: var(--accent);
+    color: #ffffff;
+  }
+  .fb-phone-card {
+    border: 1px solid var(--border);
+    border-left: 3px solid #3b82f6;
+    border-radius: 8px;
+    background: var(--card);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .fb-phone-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .fb-phone-toggle {
+    border: none;
+    background: transparent;
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+    padding: 0;
+  }
+  .fb-phone-sub {
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .fb-phone-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px dashed var(--border);
+  }
+  .fb-phone-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+  }
+  .fb-pf {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .fb-pf-wide {
+    grid-column: 1 / -1;
+  }
+  .fb-phone-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .fb-phone-err {
+    font-size: 12px;
+    color: var(--err);
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--err) 12%, transparent);
+  }
+  .fb-phone-kv {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .fb-kv-label {
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .fb-kv-val {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fb-idtoken-box {
+    border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent);
+    border-radius: 6px;
+    padding: 8px;
+    background: color-mix(in srgb, var(--ok) 6%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fb-idtoken-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .fb-idtoken-btns {
+    margin-left: auto;
+    display: flex;
+    gap: 6px;
+  }
+  .fb-idtoken-ta {
+    width: 100%;
+    box-sizing: border-box;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px;
+    resize: vertical;
+  }
+  .fb-phone-logs {
+    margin: 0;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    max-height: 110px;
+    overflow: auto;
+    white-space: pre-wrap;
   }
 </style>

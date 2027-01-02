@@ -42,6 +42,8 @@
 
   let firebaseEnvs = $state([]);
   let firebaseLoading = $state(false);
+  let firebaseSource = $state("connection");
+  let firebasePreset = $state({});
   let playgroundMounted = $state(false);
   let playgroundCatalogRoutes = $state(null);
 
@@ -206,6 +208,8 @@
     try {
       const res = await invoke("dashboard/firebase/envs", { connectionId });
       firebaseEnvs = res.envs || [];
+      firebaseSource = res.source || "connection";
+      firebasePreset = res.preset || {};
       updateHostTitle();
     } catch (err) {
       showToast(`加载 Firebase 环境失败: ${errMsg(err)}`, "error");
@@ -246,6 +250,54 @@
         error: errMsg(err),
         logs: [{ timestamp: new Date().toTimeString().slice(0, 8), level: "ERROR", message: errMsg(err) }],
       };
+    }
+  }
+
+  async function handleFirebaseSendPhoneCode({ webApiKey, phoneNumber }) {
+    try {
+      return await invoke("dashboard/firebase/phone/send-code", { webApiKey, phoneNumber });
+    } catch (err) {
+      return { success: false, error: errMsg(err), logs: [] };
+    }
+  }
+
+  async function handleFirebaseSignInPhone({ webApiKey, sessionInfo, code }) {
+    try {
+      return await invoke("dashboard/firebase/phone/sign-in", { webApiKey, sessionInfo, code });
+    } catch (err) {
+      return { success: false, error: errMsg(err), logs: [] };
+    }
+  }
+
+  async function handleFirebaseFetchIdToken({ webApiKey, phoneNumber, code }) {
+    try {
+      return await invoke("dashboard/firebase/phone/fetch-id-token", { webApiKey, phoneNumber, code });
+    } catch (err) {
+      return { success: false, error: errMsg(err), logs: [] };
+    }
+  }
+
+  async function handlePushIdTokenToPlayground(idToken, scope = "YOBUZO_PLUS") {
+    try {
+      const res = await invoke("dashboard/playground/state/get");
+      const st = res?.state && typeof res.state === "object" ? res.state : {};
+      const ctxMap = st.contextListByApp && typeof st.contextListByApp === "object" ? { ...st.contextListByApp } : {};
+      const list = Array.isArray(ctxMap[scope]) ? [...ctxMap[scope]] : [];
+      const idx = list.findIndex((it) => it?.key === "idToken");
+      const entry = {
+        id: idx >= 0 ? list[idx].id : `cx-fb-idtoken-${Date.now().toString(36)}`,
+        key: "idToken",
+        value: idToken,
+        source: "Firebase Phone Auth",
+      };
+      if (idx >= 0) list[idx] = entry;
+      else list.unshift(entry);
+      ctxMap[scope] = list;
+      st.contextListByApp = ctxMap;
+      await invoke("dashboard/playground/state/save", { state: st });
+      showToast(`已写入 Playground (${scope}) 的 idToken，切换至 API 调试即可直接使用`, "success");
+    } catch (err) {
+      showToast(`写入 Playground 失败: ${errMsg(err)}`, "error");
     }
   }
 
@@ -1267,9 +1319,15 @@
             <FirebaseSection
               envs={firebaseEnvs}
               loading={firebaseLoading}
+              source={firebaseSource}
+              preset={firebasePreset}
               onRefreshEnvs={loadFirebaseEnvs}
               onFetchToken={handleFirebaseFetchToken}
               onSendFcm={handleFirebaseSend}
+              onSendPhoneCode={handleFirebaseSendPhoneCode}
+              onSignInPhone={handleFirebaseSignInPhone}
+              onFetchIdToken={handleFirebaseFetchIdToken}
+              onPushIdToken={handlePushIdTokenToPlayground}
               onCopyText={copyText}
             />
           {:else if section.type === "sf_orgs"}

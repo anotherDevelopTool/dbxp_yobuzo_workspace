@@ -43,7 +43,7 @@ presets:
     remoteHost: yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com
     remotePort: 3306
     localPort: 3305
-    notes: 127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306
+    notes: '127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306'
   - id: default-new-staging-readonly
     label: new-staging-readonly 默认端口转发
     profile: new-staging-readonly
@@ -52,7 +52,7 @@ presets:
     remoteHost: yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com
     remotePort: 3306
     localPort: 3305
-    notes: 127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306
+    notes: '127.0.0.1:3305 -> yobuzo-staging-rds01.cj6yyi6wy6g3.ap-northeast-1.rds.amazonaws.com:3306'
   - id: custom-rds
     label: jvm
     profile: new-staging
@@ -62,7 +62,7 @@ presets:
     remotePort: 9010
     localPort: 9010
     documentName: AWS-StartPortForwardingSession
-    notes: 127.0.0.1:9010 -> i-01ec0d93f554fe3b4:9010 (StartPortForwardingSession)
+    notes: '127.0.0.1:9010 -> i-01ec0d93f554fe3b4:9010 (StartPortForwardingSession)'
   ssmTargets:
   - value: i-01ec0d93f554fe3b4
     label: yobuzo-staging-appserver-al2023-1a
@@ -81,9 +81,9 @@ presets:
     pinnedAliases: []
     customLoginUrls:
     - label: Production
-      url: https://login.salesforce.com
+      url: 'https://login.salesforce.com'
     - label: Sandbox
-      url: https://test.salesforce.com
+      url: 'https://test.salesforce.com'
     quickPaths:
     - label: Setup 首页
       path: /lightning/setup/SetupOneHome/home
@@ -95,6 +95,11 @@ presets:
       path: /lightning/setup/ApexDebugLogs/home
     - label: Developer Console
       path: /_ui/common/apex/debug/ApexCSIPage
+  firebase:
+    credentialsPath: 'yobuzo-app=C:\workspace\Yobuzou\github\YOBUZO_SERVER\yobuzo-http\src\main\resources\yobuzo-app-firebase-adminsdk.json;yobuzo-plus=C:\workspace\Yobuzou\github\YOBUZO_SERVER\yobuzo-http\src\main\resources\firebase-adminsdk.json'
+    webApiKey: AIzaSyB6Ot0xXwPVyvkaJFoUa7skaysW4ld_SlI
+    testPhone: +818066666666
+    testCode: '123456'
 monitorBoards:
   new-prod-readonly:
     region: ap-northeast-1
@@ -149,10 +154,10 @@ monitorBoards:
     - id: jvm-my5k456i-7lq3
       kind: jvm_prometheus
       title: JVM Prometheus 监控
-      subtitle: http://127.0.0.1:9010/metrics
+      subtitle: 'http://127.0.0.1:9010/metrics'
       colSpan: 12
       config:
-        url: http://127.0.0.1:9010/metrics
+        url: 'http://127.0.0.1:9010/metrics'
     - id: ec2-cpu-my5k691z-j94a
       kind: cloudwatch_metric
       title: EC2 · yobuzo-staging-appserver-al2023-1a · CPUUtilization
@@ -236,15 +241,15 @@ monitorBoards:
     - id: api-my5l9r06-1c0p
       kind: api_latency
       title: API 调用与响应耗时 · /ecs/staging-server-container-2
-      subtitle: 2026/12/24 15:39:16 → 2026/12/24 15:45:16
+      subtitle: '2026/12/24 15:39:16 → 2026/12/24 15:45:16'
       colSpan: 4
       config:
-        endTime: 2026-12-24T07:45:16.000Z
+        endTime: '2026-12-24T07:45:16.000Z'
         excludeHealthCheck: false
         logGroup: /ecs/staging-server-container-2
         minutes: 1440
         pathFilter: ''
-        startTime: 2026-12-24T07:39:16.000Z
+        startTime: '2026-12-24T07:39:16.000Z'
         timeMode: absolute
   staging-readonly:
     region: ap-northeast-1
@@ -287,14 +292,14 @@ monitorBoards:
         connectionId: ''
         connectionName: ''
 playground:
-  scriptPath: \\?\C:\Users\xujingjiang\Documents\dbxp_yobuzo_workspace\dbx-plugin-yobuzo-dashboard\assets\scripts\generate_api_catalog.py
+  scriptPath: '\\?\C:\Users\xujingjiang\Documents\dbxp_yobuzo_workspace\dbx-plugin-yobuzo-dashboard\assets\scripts\generate_api_catalog.py'
   catalogPath: ''
   paths:
-    serverRoot: C:\workspace\Yobuzou\github\YOBUZO_SERVER
-    plusRoot: C:\workspace\Yobuzou\github\YOBUZO_PLUS
-    appRoot: C:\workspace\Yobuzou\github\YOBUZO_APP
-    adminRoot: C:\workspace\Yobuzou\github\YOBUZO_ADMIN
-    deskRoot: C:\workspace\Yobuzou\github\YOBUZO_DESK
-    userRoot: C:\workspace\Yobuzou\github\YOBUZO_USER
-    awsRoot: C:\workspace\Yobuzou\github\YOBUZO_AWS
-    sfRoot: C:\workspace\Yobuzou\github\888-itforce-office
+    serverRoot: 'C:\workspace\Yobuzou\github\YOBUZO_SERVER'
+    plusRoot: 'C:\workspace\Yobuzou\github\YOBUZO_PLUS'
+    appRoot: 'C:\workspace\Yobuzou\github\YOBUZO_APP'
+    adminRoot: 'C:\workspace\Yobuzou\github\YOBUZO_ADMIN'
+    deskRoot: 'C:\workspace\Yobuzou\github\YOBUZO_DESK'
+    userRoot: 'C:\workspace\Yobuzou\github\YOBUZO_USER'
+    awsRoot: 'C:\workspace\Yobuzou\github\YOBUZO_AWS'
+    sfRoot: 'C:\workspace\Yobuzou\github\888-itforce-office'

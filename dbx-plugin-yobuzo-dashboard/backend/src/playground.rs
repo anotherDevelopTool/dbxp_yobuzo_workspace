@@ -381,7 +381,7 @@ fn is_loopback_url(url: &str) -> bool {
     host == "localhost" || host == "127.0.0.1" || host == "::1" || host.starts_with("[::1]")
 }
 
-fn detect_proxy_for_url(url: &str) -> Option<String> {
+pub fn detect_proxy_for_url(url: &str) -> Option<String> {
     if is_loopback_url(url) {
         return None;
     }

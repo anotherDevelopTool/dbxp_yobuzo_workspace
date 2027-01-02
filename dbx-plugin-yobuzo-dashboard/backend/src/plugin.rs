@@ -381,7 +381,7 @@ impl PluginHandler for DashboardPlugin {
                 salesforce::logout_org(&loaded.config.settings.sf_cli_path, target)
             }
             "dashboard/firebase/envs" => {
-                let raw = params
+                let fallback = params
                     .get("credentials")
                     .and_then(Value::as_str)
                     .map(str::to_string)
@@ -390,8 +390,54 @@ impl PluginHandler for DashboardPlugin {
                             .map(|s| s.firebase_credentials)
                     })
                     .unwrap_or_default();
+                let raw = firebase::resolve_credentials(&fallback);
                 let envs = firebase::list_envs(&raw);
-                Ok(json!({ "envs": envs }))
+                let preset = config::load_config()
+                    .map(|l| l.config.presets.firebase)
+                    .unwrap_or_default();
+                Ok(json!({
+                    "envs": envs,
+                    "source": if !preset.credentials_path.trim().is_empty() { "yaml" } else { "connection" },
+                    "preset": preset,
+                }))
+            }
+            "dashboard/firebase/phone/send-code" => {
+                let loaded_preset = config::load_config()
+                    .map(|l| l.config.presets.firebase)
+                    .unwrap_or_default();
+                let api_key = params
+                    .get("webApiKey")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&loaded_preset.web_api_key);
+                let phone = require_str(&params, "phoneNumber")?;
+                Ok(firebase::send_phone_verification_code(api_key, phone))
+            }
+            "dashboard/firebase/phone/sign-in" => {
+                let loaded_preset = config::load_config()
+                    .map(|l| l.config.presets.firebase)
+                    .unwrap_or_default();
+                let api_key = params
+                    .get("webApiKey")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&loaded_preset.web_api_key);
+                let session_info = require_str(&params, "sessionInfo")?;
+                let code = require_str(&params, "code")?;
+                Ok(firebase::sign_in_with_phone_number(api_key, session_info, code))
+            }
+            "dashboard/firebase/phone/fetch-id-token" => {
+                let loaded_preset = config::load_config()
+                    .map(|l| l.config.presets.firebase)
+                    .unwrap_or_default();
+                let api_key = params
+                    .get("webApiKey")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&loaded_preset.web_api_key);
+                let phone = require_str(&params, "phoneNumber")?;
+                let code = require_str(&params, "code")?;
+                Ok(firebase::fetch_phone_id_token(api_key, phone, code))
             }
             "dashboard/firebase/token" => {
                 let cred_path = require_str(&params, "credentialPath")?;

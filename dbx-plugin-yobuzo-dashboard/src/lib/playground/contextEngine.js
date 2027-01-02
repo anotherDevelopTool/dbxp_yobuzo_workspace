@@ -461,10 +461,28 @@ export function fillObjectFromContext(
   return out;
 }
 
+const MEDIA_KEY_RE =
+  /(base64|image|img|photo|avatar|thumbnail|thumb|icon|pdf|attachment|filecontent|binary|signature)/i;
+const DATA_URI_B64_RE = /^data:[a-z0-9.+-]+\/[a-z0-9.+-]+;base64,/i;
+const JWT_RE = /^eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const BASE64_BODY_RE = /^[A-Za-z0-9+/=_-]+$/;
+
+function isBase64LikeValue(key, val) {
+  if (typeof val !== "string") return false;
+  const s = val.trim();
+  if (s.length < 120) return false;
+  if (DATA_URI_B64_RE.test(s)) return true;
+  if (JWT_RE.test(s)) return false;
+  if (MEDIA_KEY_RE.test(String(key || "")) && BASE64_BODY_RE.test(s)) return true;
+  if (s.length >= 256 && BASE64_BODY_RE.test(s)) return true;
+  return false;
+}
+
 function isNoiseValue(key, val) {
   if (val === null || val === undefined || val === "") return true;
   const low = String(key || "").toLowerCase();
   if (TOKEN_KEYS.has(low)) return false;
+  if (isBase64LikeValue(key, val)) return true;
   if (typeof val === "string" && val.length > MAX_VALUE_LEN) return true;
   return false;
 }

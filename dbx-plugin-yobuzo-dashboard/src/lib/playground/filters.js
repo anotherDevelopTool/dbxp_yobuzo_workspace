@@ -160,12 +160,14 @@ export function buildAppGroups(
     if (!matchesDataSources(r, dataSources)) continue;
     matchedCount += 1;
 
-    const primaryApp =
+    const targetApps =
       selectedApps.size > 0
-        ? apps.find((a) => selectedApps.has(a)) || apps[0]
-        : apps[0];
-    if (!groupsMap.has(primaryApp)) groupsMap.set(primaryApp, []);
-    groupsMap.get(primaryApp).push(r);
+        ? apps.filter((a) => selectedApps.has(a))
+        : apps;
+    for (const app of targetApps) {
+      if (!groupsMap.has(app)) groupsMap.set(app, []);
+      groupsMap.get(app).push(r);
+    }
   }
 
   const ORDER = [

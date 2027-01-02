@@ -152,6 +152,121 @@ pub fn mcp_tools() -> Value {
                     },
                     "required": ["cli_command"]
                 }
+            },
+            {
+                "name": "search_api_catalog",
+                "description": "在搜索 Yobuzo 代码库前优先调用此工具。从 API Playground 维护的 api-catalog.json 中按关键词、App、MySQL 表名、Salesforce SObject 或读写属性检索相关 API，返回路由概要、Handler 文件路径、读写表与 SF 对象列表。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "空格分隔的多词检索关键字（匹配 path / summary / operationId / handlerFile / 表名 / SObject）。"
+                        },
+                        "app": {
+                            "type": "string",
+                            "description": "可选：按端过滤（如 YOBUZO_ADMIN、YOBUZO_USER、YOBUZO_PLUS、YOBUZO_DESK、YOBUZO_APP、YOBUZO_AWS、YOBUZO_SF）。"
+                        },
+                        "table": {
+                            "type": "string",
+                            "description": "可选：按 MySQL 表名反查相关 API。"
+                        },
+                        "sobject": {
+                            "type": "string",
+                            "description": "可选：按 Salesforce 对象名（如 Contact、Account）反查相关 API。"
+                        },
+                        "mutatesData": {
+                            "type": "boolean",
+                            "description": "可选：true 仅看写操作，false 仅看只读接口。"
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 80,
+                            "description": "返回最大条数（默认 20）。"
+                        }
+                    },
+                    "required": []
+                }
+            },
+            {
+                "name": "get_api_detail",
+                "description": "根据 1~5 个 API 的 id 或 path（或 'METHOD /path'）提取完整信息：后端 Handler/Action/SQL/SOQL/Lambda/前端调用处、OpenAPI Request/Response Schema 以及 Playground 中保存的 savedPayload（测试环境明文，不脱敏）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ids": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "API route id 列表（最多 5 条）。"
+                        },
+                        "paths": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "API path 或 'METHOD /path' 列表（最多 5 条）。"
+                        },
+                        "include": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "可选：按需提取的模块，如 [\"handler\", \"callers\", \"schema\", \"savedPayload\"]；不传则返回全部。"
+                        }
+                    },
+                    "required": []
+                }
+            },
+            {
+                "name": "get_playground_state",
+                "description": "只读查看 API Playground 当前配置的目标环境（envId、baseUrl）、各 App Scope 的多用户登录会话列表（activeProfileId、authProfiles，最多 10 个/Scope）、Context 变量（测试环境明文，含同名多值列表与 hasToken 状态）以及收藏/最近成功的 API。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                }
+            },
+            {
+                "name": "run_playground_apis",
+                "description": "按顺序自动运行 1~10 个指定 API（仅允许测试环境 127.0.0.1 / localhost / *.yobuzo-staging.jp，返回明文不脱敏）。\n内置护栏：\n1) 若未配置 baseUrl 返回 ENV_REQUIRED，提示让用户选择环境；\n2) 若缺少 Path 或必填参数返回 PARAMS_REQUIRED，提示让用户选择/补充；\n3) 支持多用户会话池：全局或单步传 asUser（匹配 id/label/accountKey），未传则默认使用该 Scope 当前激活的登录用户；无 Token 返回 TOKEN_REQUIRED，指定用户不存在返回 USER_PROFILE_NOT_FOUND，401/403 返回 TOKEN_EXPIRED；\n4) 写操作默认需 allowWrite=true，否则返回 WRITE_CONFIRM_REQUIRED 及请求预览；\n5) 响应中的 Base64 图片/文件字段自动替换为大小占位符且不入上下文；\n6) 响应数组默认仅保留第 1 条详情 + total/omitted 件数（在 extract 执行后裁剪）。",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "baseUrl": {
+                            "type": "string",
+                            "description": "可选：覆盖 Playground 当前目标测试环境 URL。"
+                        },
+                        "scope": {
+                            "type": "string",
+                            "description": "可选：强制指定 Context Scope（默认按 API 所属 App 自动推断）。"
+                        },
+                        "asUser": {
+                            "type": "string",
+                            "description": "可选：整批步骤默认使用的登录用户（按 id、label 或 accountKey 匹配 authProfilesByScope）。"
+                        },
+                        "steps": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "api": { "type": "string", "description": "route id、path 或 'METHOD /path'" },
+                                    "asUser": { "type": "string", "description": "可选：覆盖本步骤使用的登录用户（支持单次编排跨用户调用，如乘客A下单→司机B接单）。" },
+                                    "saveAsLabel": { "type": "string", "description": "可选：登录步骤配合 persistContext=true 时，将该用户会话命名并保存到多用户会话池。" },
+                                    "params": { "type": "object", "description": "显式覆盖的 path/query 参数" },
+                                    "headers": { "type": "object", "description": "显式覆盖的请求头" },
+                                    "body": { "description": "显式覆盖的请求体（对象或字符串）" },
+                                    "extract": { "type": "object", "description": "从原始完整响应提取变量给后续步骤：{ 变量名: 'dot.path[0].field' }" },
+                                    "useSavedPayload": { "type": "boolean", "description": "是否复用 Playground 已保存的请求参数（默认 true）" }
+                                },
+                                "required": ["api"]
+                            },
+                            "description": "有序执行的 API 步骤列表（1~10 步）。"
+                        },
+                        "dryRun": { "type": "boolean", "description": "仅预检并预览最终请求，不真实发送（默认 false）。" },
+                        "allowWrite": { "type": "boolean", "description": "允许执行写操作（默认 false）。" },
+                        "persistContext": { "type": "boolean", "description": "是否将本步提取的变量写回 Playground Context（默认 false）。" },
+                        "stopOnError": { "type": "boolean", "description": "遇到非 2xx 是否立即终止（默认 true）。" },
+                        "fullArrays": { "type": "boolean", "description": "是否返回完整数组而非仅第 1 条 + 件数（默认 false）。" }
+                    },
+                    "required": ["steps"]
+                }
             }
         ]
     })
@@ -221,10 +336,11 @@ fn find_env<'a>(envs: &'a [FirebaseEnvInfo], env_name: &str) -> Option<&'a Fireb
 }
 
 fn handle_list_envs(scope: Option<&ConnectionScope>) -> Value {
-    let raw = scope
+    let fallback = scope
         .map(|s| s.firebase_credentials.as_str())
         .unwrap_or("");
-    let envs = firebase::list_envs(raw);
+    let raw = firebase::resolve_credentials(fallback);
+    let envs = firebase::list_envs(&raw);
     let items: Vec<Value> = envs
         .into_iter()
         .map(|e| {
@@ -309,10 +425,11 @@ fn handle_send_fcm(scope: Option<&ConnectionScope>, args: &Value) -> Value {
         return tool_err("缺少必填参数 deviceToken：请向用户确认目标设备的 FCM token。");
     };
 
-    let raw = scope
+    let fallback = scope
         .map(|s| s.firebase_credentials.as_str())
         .unwrap_or("");
-    let envs = firebase::list_envs(raw);
+    let raw = firebase::resolve_credentials(fallback);
+    let envs = firebase::list_envs(&raw);
     let Some(env) = find_env(&envs, env_name) else {
         let available: Vec<&str> = envs.iter().map(|e| e.env_name.as_str()).collect();
         return tool_err(format!(
@@ -525,6 +642,22 @@ pub fn mcp_call(plugin: &DashboardPlugin, params: &Value) -> Value {
         "call_aws" => handle_call_aws(plugin, scope.as_ref(), &args),
         "list_sf_orgs" => handle_list_sf_orgs(scope.as_ref(), &args),
         "call_sf" => handle_call_sf(scope.as_ref(), &args),
+        "search_api_catalog" => match crate::playground_mcp::search_api_catalog(&args) {
+            Ok(v) => tool_ok(v),
+            Err(e) => tool_err(e),
+        },
+        "get_api_detail" => match crate::playground_mcp::get_api_detail(&args) {
+            Ok(v) => tool_ok(v),
+            Err(e) => tool_err(e),
+        },
+        "get_playground_state" => match crate::playground_mcp::get_playground_state() {
+            Ok(v) => tool_ok(v),
+            Err(e) => tool_err(e),
+        },
+        "run_playground_apis" => match crate::playground_mcp::run_playground_apis(&args) {
+            Ok(v) => tool_ok(v),
+            Err(e) => tool_err(e),
+        },
         _ => tool_err(format!("未知工具: {tool}")),
     }
 }

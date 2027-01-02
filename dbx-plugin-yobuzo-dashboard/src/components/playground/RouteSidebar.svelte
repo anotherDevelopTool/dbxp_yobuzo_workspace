@@ -57,7 +57,13 @@
       .filter((g) => g.items.length > 0);
   });
 
-  let displayTotal = $derived(displayGroups.reduce((sum, g) => sum + g.count, 0));
+  let displayTotal = $derived.by(() => {
+    const uniq = new Set();
+    for (const g of displayGroups) {
+      for (const r of g.items) uniq.add(r.id);
+    }
+    return uniq.size;
+  });
 
   let hasAnyFilter = $derived(
     Boolean(store.search.trim()) ||
@@ -525,8 +531,8 @@
     {/if}
   </div>
 
-  {#snippet routeCard(route)}
-    {@const active = store.selectedRouteId === route.id}
+  {#snippet routeCard(route, groupApp)}
+    {@const active = store.selectedRouteId === route.id && store.activeScope === groupApp}
     {@const fav = store.isFavorite(route.id)}
     {@const tags = store.routeTags[route.id] || []}
     {@const miniBadges = routeMiniBadges(route)}
@@ -534,7 +540,7 @@
       type="button"
       class="sb-route-card"
       class:active
-      onclick={() => store.selectRoute(route)}
+      onclick={() => store.selectRoute(route, groupApp)}
     >
       <div class="sb-route-top">
         <span class="sb-method {methodTone(route.method)}">{route.method}</span>
@@ -677,8 +683,8 @@
 
             {#if !collapsed}
               <div class="sb-group-items">
-                {#each group.items as route (route.id)}
-                  {@render routeCard(route)}
+                {#each group.items as route (`${group.app}:${route.id}`)}
+                  {@render routeCard(route, group.app)}
                 {/each}
               </div>
             {/if}

@@ -1,6 +1,7 @@
 <script>
   import { ENV_PRESETS } from "../../lib/playground/store.svelte.js";
   import ServiceBrandIcon from "../ServiceBrandIcon.svelte";
+  import AuthProfileMenu from "./AuthProfileMenu.svelte";
 
   let {
     store,
@@ -112,16 +113,7 @@
       oninput={(e) => store.setBaseUrl(e.currentTarget.value)}
     />
 
-    <button
-      type="button"
-      class="pg-auth-pill"
-      class:ok={Boolean(store.activeToken)}
-      onclick={onToggleDrawer}
-      title="クリックしてコンテキスト変数を表示"
-    >
-      <span class="pg-auth-dot"></span>
-      <span>{tokenShortLabel}</span>
-    </button>
+    <AuthProfileMenu {store} {onToggleDrawer} />
 
     <button type="button" class="pg-tb-btn" onclick={onOpenRegen} title="最新コードを再スキャンして API カタログを更新">
       再生成

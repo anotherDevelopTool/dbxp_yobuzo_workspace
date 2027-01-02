@@ -227,6 +227,21 @@ pub struct PresetsConfig {
     pub ssm_remote_hosts: Vec<SsmOptionPreset>,
     #[serde(default)]
     pub salesforce: SalesforcePreset,
+    #[serde(default)]
+    pub firebase: FirebasePreset,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirebasePreset {
+    #[serde(default)]
+    pub credentials_path: String,
+    #[serde(default)]
+    pub web_api_key: String,
+    #[serde(default)]
+    pub test_phone: String,
+    #[serde(default)]
+    pub test_code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
