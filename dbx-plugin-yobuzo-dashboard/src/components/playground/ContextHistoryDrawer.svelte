@@ -7,9 +7,31 @@
   let tab = $state("context"); // context | history
   let newKey = $state("");
   let newVal = $state("");
+  let ctxSearch = $state("");
+  let ctxFilter = $state("all"); // "all" | "id" | "manual"
   let pasteOpen = $state(false);
   let pasteText = $state("");
   let pasteMode = $state("all"); // "key" | "all"
+
+  const COMMON_ID_RE = /(id|token|email|mail|phone|tel|uid|code)$/i;
+
+  let filteredCtxEntries = $derived.by(() => {
+    const q = ctxSearch.trim().toLowerCase();
+    return (store.activeContextEntries || []).filter((it) => {
+      if (ctxFilter === "id") {
+        if (!it.pinned && !COMMON_ID_RE.test(String(it.key || ""))) return false;
+      } else if (ctxFilter === "manual") {
+        const src = String(it.source || "");
+        if (!it.pinned && src !== "手動" && src !== "JSON貼付" && !src.startsWith("账号:")) return false;
+      }
+      if (!q) return true;
+      return (
+        String(it.key || "").toLowerCase().includes(q) ||
+        String(it.value || "").toLowerCase().includes(q) ||
+        String(it.source || "").toLowerCase().includes(q)
+      );
+    });
+  });
 
   let ctxEntries = $derived(Object.entries(store.activeContext || {}));
   let scopeLabel = $derived.by(() => {
@@ -109,13 +131,49 @@
         <div class="pg-scope-actions">
           <button
             type="button"
-            class="pg-paste-toggle"
+            class="pg-ico-btn purple"
             class:active={pasteOpen}
             onclick={() => (pasteOpen = !pasteOpen)}
+            title="JSON 贴付：粘贴 JSON 自动展开到上下文"
+            aria-label="JSON 貼付"
           >
-            JSON 貼付
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1" />
+              <path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />
+            </svg>
           </button>
-          <button type="button" class="pg-clear-btn" onclick={() => store.clearContextScope()}>クリア</button>
+          <button
+            type="button"
+            class="pg-ico-btn amber"
+            title="清理自动：保留手动、JSON 贴入、置顶与 Token，清理其余自动提取项"
+            aria-label="清理自动"
+            onclick={() => {
+              const n = store.pruneAutoContext();
+              onNotify?.(n > 0 ? `已清理 ${n} 条旧自动提取变量` : "没有可清理的自动提取变量", "info");
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v4" />
+              <path d="M5.6 5.6l2.8 2.8" />
+              <path d="M18.4 5.6l-2.8 2.8" />
+              <path d="M7 13h10l-1.5 8h-7L7 13z" />
+              <path d="M5 13h14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="pg-ico-btn red"
+            onclick={() => store.clearContextScope()}
+            title="清空当前 Scope 的全部上下文变量"
+            aria-label="清空全部"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 6h18" />
+              <path d="M8 6V4h8v2" />
+              <path d="M19 6l-1 14H6L5 6" />
+              <path d="M10 11v6M14 11v6" />
+            </svg>
+          </button>
         </div>
       </div>
 
@@ -190,13 +248,28 @@
         <span class="pg-sl-item"><i style:background="#8b5cf6"></i>JSON貼付</span>
         <span class="pg-sl-item"><i style:background="#06b6d4"></i>手動抽出</span>
         <span class="pg-sl-item"><i style:background="#10b981"></i>API抽出</span>
+        <span class="pg-sl-cnt">{filteredCtxEntries.length}/{store.activeContextEntries.length}</span>
+      </div>
+
+      <div class="pg-ctx-filter-bar">
+        <input
+          type="text"
+          class="pg-ctx-search"
+          placeholder="搜索 key / value / 来源..."
+          bind:value={ctxSearch}
+        />
+        <div class="pg-ctx-fpills">
+          <button type="button" class:active={ctxFilter === "all"} onclick={() => (ctxFilter = "all")}>全部</button>
+          <button type="button" class:active={ctxFilter === "id"} onclick={() => (ctxFilter = "id")}>常用ID</button>
+          <button type="button" class:active={ctxFilter === "manual"} onclick={() => (ctxFilter = "manual")}>手动</button>
+        </div>
       </div>
 
       <div class="pg-ctx-list">
-        {#each store.activeContextEntries as item (item.id)}
+        {#each filteredCtxEntries as item (item.id)}
           {@const total = keyTotalCounts[item.key] || 1}
           {@const ord = keyOccurrences[item.id] || 1}
-          <div class="pg-ctx-card" style:--src-color={sourceAccentColor(item.source)}>
+          <div class="pg-ctx-card" class:is-pinned={item.pinned} style:--src-color={sourceAccentColor(item.source)}>
             <div class="pg-ctx-top">
               <span class="pg-ctx-k">
                 {item.key}
@@ -207,17 +280,45 @@
                 {/if}
               </span>
               <div class="pg-ctx-actions">
+                <button
+                  type="button"
+                  class="pg-card-ico amber"
+                  class:pinned={item.pinned}
+                  onclick={() => store.togglePinContextEntry(item.id)}
+                  title={item.pinned ? "取消置顶" : "置顶锁定（不被自动淘汰或新值顶掉）"}
+                  aria-label="置顶"
+                >
+                  <svg viewBox="0 0 24 24" fill={item.pinned ? "currentColor" : "none"} stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+                    <polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2" />
+                  </svg>
+                </button>
                 {#if total > 1 && ord > 1}
                   <button
                     type="button"
-                    class="pg-ctx-promote"
+                    class="pg-card-ico blue"
                     onclick={() => store.promoteContextEntry(item.id)}
-                    title="设为首选（自动填充时优先使用）"
+                    title="设为 #1 首选（自动填充时优先使用）"
+                    aria-label="设为首选"
                   >
-                    ↑ 首选
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M12 19V5" />
+                      <path d="M5 12l7-7 7 7" />
+                    </svg>
                   </button>
                 {/if}
-                <button type="button" class="pg-ctx-del" onclick={() => store.deleteContextEntry(item.id)}>削除</button>
+                <button
+                  type="button"
+                  class="pg-card-ico red"
+                  onclick={() => store.deleteContextEntry(item.id)}
+                  title="删除此变量"
+                  aria-label="删除"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 6h18" />
+                    <path d="M8 6V4h8v2" />
+                    <path d="M19 6l-1 14H6L5 6" />
+                  </svg>
+                </button>
               </div>
             </div>
             <div class="pg-ctx-v">{String(item.value)}</div>
@@ -736,6 +837,144 @@
   }
   .pg-ctx-promote:hover {
     background: rgba(59, 130, 246, 0.22);
+  }
+  .pg-sl-cnt {
+    margin-left: auto;
+    font-size: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--pg-muted, #64748b);
+  }
+  .pg-ctx-filter-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+  .pg-ctx-search {
+    width: 100%;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--pg-border, rgba(15, 23, 42, 0.14));
+    background: var(--pg-solid, #ffffff);
+    color: var(--pg-text, #0f172a);
+    font-size: 11px;
+  }
+  .pg-ctx-fpills {
+    display: flex;
+    gap: 4px;
+  }
+  .pg-ctx-fpills button {
+    flex: 1;
+    height: 22px;
+    border-radius: 5px;
+    border: 1px solid var(--pg-border, rgba(15, 23, 42, 0.14));
+    background: var(--pg-panel, #f1f5f9);
+    color: var(--pg-text-soft, #475569);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .pg-ctx-fpills button.active {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #fff;
+  }
+  .pg-ctx-pin {
+    border: none;
+    background: transparent;
+    color: var(--pg-muted, #94a3b8);
+    font-size: 11px;
+    cursor: pointer;
+    padding: 0 3px;
+  }
+  .pg-ctx-pin.pinned {
+    color: #d97706;
+  }
+  .pg-ctx-card.is-pinned {
+    background: rgba(245, 158, 11, 0.06);
+  }
+  .pg-ico-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 24px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: var(--pg-panel, #f1f5f9);
+    cursor: pointer;
+    padding: 0;
+    transition: all 0.14s ease;
+  }
+  .pg-ico-btn svg {
+    width: 14px;
+    height: 14px;
+  }
+  .pg-ico-btn.purple {
+    color: #8b5cf6;
+    background: rgba(139, 92, 246, 0.11);
+  }
+  .pg-ico-btn.purple:hover,
+  .pg-ico-btn.purple.active {
+    background: rgba(139, 92, 246, 0.22);
+    border-color: rgba(139, 92, 246, 0.45);
+  }
+  .pg-ico-btn.amber {
+    color: #d97706;
+    background: rgba(245, 158, 11, 0.12);
+  }
+  .pg-ico-btn.amber:hover {
+    background: rgba(245, 158, 11, 0.24);
+    border-color: rgba(245, 158, 11, 0.45);
+  }
+  .pg-ico-btn.red {
+    color: #dc2626;
+    background: rgba(239, 68, 68, 0.1);
+  }
+  .pg-ico-btn.red:hover {
+    background: rgba(239, 68, 68, 0.2);
+    border-color: rgba(239, 68, 68, 0.4);
+  }
+  .pg-card-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+    opacity: 0.72;
+    transition: all 0.12s ease;
+  }
+  .pg-card-ico svg {
+    width: 13px;
+    height: 13px;
+  }
+  .pg-card-ico:hover,
+  .pg-card-ico.pinned {
+    opacity: 1;
+  }
+  .pg-card-ico.amber {
+    color: #d97706;
+  }
+  .pg-card-ico.amber:hover {
+    background: rgba(245, 158, 11, 0.15);
+  }
+  .pg-card-ico.blue {
+    color: #2563eb;
+  }
+  .pg-card-ico.blue:hover {
+    background: rgba(37, 99, 235, 0.15);
+  }
+  .pg-card-ico.red {
+    color: #ef4444;
+  }
+  .pg-card-ico.red:hover {
+    background: rgba(239, 68, 68, 0.14);
   }
   .pg-hist-url {
     font-size: 11px;

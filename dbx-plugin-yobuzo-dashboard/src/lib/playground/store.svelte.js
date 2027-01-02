@@ -748,40 +748,104 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     return true;
   }
 
+  const MAX_CTX_PER_KEY = 5;
+  const MAX_CTX_PER_SCOPE = 120;
+
+  function isProtectedCtxEntry(it) {
+    if (!it) return false;
+    if (it.pinned) return true;
+    const src = String(it.source || "");
+    if (src === "手動" || src === "JSON貼付" || src.startsWith("账号:")) return true;
+    const low = String(it.key || "").toLowerCase();
+    return ["token", "accesstoken", "access_token", "idtoken", "jwt"].includes(low);
+  }
+
+  function trimContextList(list) {
+    // 1. Per-key cap (keep newest + protected first)
+    const perKeyCount = new Map();
+    const afterKeyCap = [];
+    for (const it of list) {
+      if (!it || !it.key) continue;
+      const c = perKeyCount.get(it.key) || 0;
+      if (c < MAX_CTX_PER_KEY || isProtectedCtxEntry(it)) {
+        afterKeyCap.push(it);
+        perKeyCount.set(it.key, c + 1);
+      }
+    }
+    if (afterKeyCap.length <= MAX_CTX_PER_SCOPE) return afterKeyCap;
+    // 2. Per-scope cap (evict oldest unprotected entries from tail)
+    const out = [...afterKeyCap];
+    while (out.length > MAX_CTX_PER_SCOPE) {
+      let dropIdx = -1;
+      for (let i = out.length - 1; i >= 0; i -= 1) {
+        if (!isProtectedCtxEntry(out[i])) {
+          dropIdx = i;
+          break;
+        }
+      }
+      if (dropIdx === -1) break;
+      out.splice(dropIdx, 1);
+    }
+    return out;
+  }
+
   function upsertContextEntries(scope, kvObj, source, { appendDuplicate = false } = {}) {
-    const list = [...(contextListByApp[scope] || [])];
+    let list = [...(contextListByApp[scope] || [])];
+    const now = Date.now();
     for (const [rawKey, val] of Object.entries(kvObj || {})) {
       const k = String(rawKey || "").trim();
       if (!k) continue;
       if (appendDuplicate) {
-        const sameVal = list.some((it) => it.key === k && String(it.value) === String(val));
-        if (!sameVal) {
-          list.push({
-            id: `cx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        const existingIdx = list.findIndex((it) => it.key === k && String(it.value) === String(val));
+        if (existingIdx !== -1) {
+          const [hit] = list.splice(existingIdx, 1);
+          list.unshift({ ...hit, source, updatedAt: now });
+        } else {
+          list.unshift({
+            id: `cx-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
             key: k,
             value: val,
             source,
+            updatedAt: now,
           });
         }
       } else {
-        const sameSrcIdx = list.findIndex((it) => it.key === k && it.source === source);
-        if (sameSrcIdx !== -1) {
-          list[sameSrcIdx] = { ...list[sameSrcIdx], value: val };
+        // Remove identical key+value or key+source so the fresh value moves to the top
+        const existing = list.find((it) => it.key === k && (it.source === source || String(it.value) === String(val)));
+        const keepPinned = Boolean(existing?.pinned);
+        const keepId = existing?.id || `cx-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        list = list.filter((it) => !(it.key === k && (it.source === source || String(it.value) === String(val))));
+        const nextEntry = { id: keepId, key: k, value: val, source, updatedAt: now, ...(keepPinned ? { pinned: true } : {}) };
+        // Respect pinned/manual #1 entry for this key by inserting right after it
+        const firstSameKeyIdx = list.findIndex((it) => it.key === k);
+        if (firstSameKeyIdx !== -1 && (list[firstSameKeyIdx].pinned || list[firstSameKeyIdx].source === "手動")) {
+          list.splice(firstSameKeyIdx + 1, 0, nextEntry);
         } else {
-          const sameVal = list.some((it) => it.key === k && String(it.value) === String(val));
-          if (!sameVal) {
-            list.push({
-              id: `cx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-              key: k,
-              value: val,
-              source,
-            });
-          }
+          list.unshift(nextEntry);
         }
       }
     }
+    contextListByApp = { ...contextListByApp, [scope]: trimContextList(list) };
+    saveContextList();
+  }
+
+  function togglePinContextEntry(entryId) {
+    const scope = activeScope;
+    const list = (contextListByApp[scope] || []).map((it) =>
+      it.id === entryId ? { ...it, pinned: !it.pinned } : it,
+    );
     contextListByApp = { ...contextListByApp, [scope]: list };
     saveContextList();
+  }
+
+  function pruneAutoContext() {
+    const scope = activeScope;
+    const prev = contextListByApp[scope] || [];
+    const kept = prev.filter((it) => isProtectedCtxEntry(it));
+    const removed = prev.length - kept.length;
+    contextListByApp = { ...contextListByApp, [scope]: kept };
+    saveContextList();
+    return removed;
   }
 
   function importJsonToContext(parsedObj, mode = "key") {
@@ -1106,6 +1170,67 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     writeJson(LS_FIELD_HISTORY, fieldHistory);
   }
 
+  function getSavedStateForRoute(routeId) {
+    if (!routeId) return null;
+    return {
+      savedPayload: savedPayloads[routeId] || null,
+      favorite: favoriteSet.has(routeId),
+      tags: routeTags[routeId] || [],
+    };
+  }
+
+  function saveStateForRoute(routeId, nextObj) {
+    if (!routeId || !nextObj || typeof nextObj !== "object") return;
+    if ("savedPayload" in nextObj) {
+      if (nextObj.savedPayload && typeof nextObj.savedPayload === "object") {
+        savedPayloads[routeId] = nextObj.savedPayload;
+        if (selectedRouteId === routeId) {
+          const sp = nextObj.savedPayload;
+          if (sp.params && typeof sp.params === "object") paramsMap = { ...sp.params };
+          if (Array.isArray(sp.headers)) headersList = sp.headers.map((h) => ({ ...h }));
+          if (typeof sp.bodyText === "string") bodyText = sp.bodyText;
+        }
+      } else {
+        delete savedPayloads[routeId];
+      }
+      writeJson(LS_PAYLOADS, savedPayloads);
+    }
+    if ("favorite" in nextObj) {
+      const wantFav = Boolean(nextObj.favorite);
+      const hasFav = favoriteIds.includes(routeId);
+      if (wantFav && !hasFav) favoriteIds = [routeId, ...favoriteIds];
+      if (!wantFav && hasFav) favoriteIds = favoriteIds.filter((id) => id !== routeId);
+      writeJson(LS_FAVORITES, favoriteIds);
+    }
+    if ("tags" in nextObj && Array.isArray(nextObj.tags)) {
+      const cleaned = [...new Set(nextObj.tags.map((t) => String(t || "").trim().replace(/^#/, "")).filter(Boolean))];
+      const copy = { ...routeTags };
+      if (cleaned.length > 0) copy[routeId] = cleaned;
+      else delete copy[routeId];
+      routeTags = copy;
+      writeJson(LS_ROUTE_TAGS, copy);
+    }
+    scheduleBackendSave();
+  }
+
+  async function saveCatalogRoute(routeId, nextRouteObj) {
+    const res = await invokeFn("dashboard/playground/catalog/route/save", {
+      routeId,
+      route: nextRouteObj,
+    });
+    if (res?.ok && res?.route && catalog && Array.isArray(catalog.routes)) {
+      const nextRoutes = catalog.routes.map((r) => (r.id === routeId ? res.route : r));
+      catalog = { ...catalog, routes: nextRoutes };
+      catalogSource = "dynamic";
+      if (res.path) catalogPath = res.path;
+      if (res.route.id && res.route.id !== routeId) {
+        selectedRouteId = res.route.id;
+      }
+      onCatalogUpdated?.(nextRoutes);
+    }
+    return res;
+  }
+
   return {
     get catalog() { return catalog; },
     get catalogSource() { return catalogSource; },
@@ -1178,6 +1303,8 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     setContextValue,
     updateContextEntry,
     promoteContextEntry,
+    togglePinContextEntry,
+    pruneAutoContext,
     deleteContextEntry,
     deleteContextKey,
     clearContextScope,
@@ -1194,6 +1321,9 @@ export function createPlaygroundStore(invokeFn, onCatalogUpdated) {
     recordFieldValue,
     removeFieldHistoryValue,
     clearFieldHistory,
+    getSavedStateForRoute,
+    saveStateForRoute,
+    saveCatalogRoute,
     toggleFavorite,
     isFavorite,
     addRouteTag,

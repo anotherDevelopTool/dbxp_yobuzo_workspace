@@ -168,7 +168,7 @@
     {
       "type": "mcp",
       "id": "io.dbx.yobuzo-dashboard.mcp",
-      "description": "Expose Firebase Messaging tools, read-only AWS API tools, and read-only Salesforce CLI tools to AI assistants.",
+      "description": "Expose Firebase Messaging tools, read-only AWS API tools, read-only Salesforce CLI tools, and API Playground tools to AI assistants.",
       "ai_tools": true,
       "external_tools": true,
       "toolsets": [
@@ -186,6 +186,11 @@
           "id": "salesforce",
           "title": "Salesforce CLI (Read-Only)",
           "description": "Inspect allowed Salesforce orgs and execute validated read-only sf CLI commands (SOQL, describe, limits, logs)."
+        },
+        {
+          "id": "playground",
+          "title": "API Playground (Test Automation)",
+          "description": "Search api-catalog.json, inspect API details/saved payloads, view multi-user Playground state, and run multi-step test API chains (staging/local only)."
         }
       ],
       "tools": {
@@ -216,6 +221,22 @@
         "call_sf": {
           "access": "read",
           "toolset": "salesforce"
+        },
+        "search_api_catalog": {
+          "access": "read",
+          "toolset": "playground"
+        },
+        "get_api_detail": {
+          "access": "read",
+          "toolset": "playground"
+        },
+        "get_playground_state": {
+          "access": "read",
+          "toolset": "playground"
+        },
+        "run_playground_apis": {
+          "access": "write",
+          "toolset": "playground"
         }
       }
     }

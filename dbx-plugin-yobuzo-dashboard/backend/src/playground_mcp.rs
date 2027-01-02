@@ -9,6 +9,260 @@ use crate::playground;
 
 const MAX_RESPONSE_BYTES: usize = 32 * 1024;
 const MAX_STEPS: usize = 10;
+const MAX_FINALLY_STEPS: usize = 5;
+const MAX_DELAY_MS: u64 = 120_000;
+
+/// Convert Unix epoch seconds to UTC (or JST +9h with `tz_offset_secs`) calendar date-time.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn format_epoch_jst(secs: i64, date_only: bool, time_override: Option<&str>) -> String {
+    // JST = UTC+9 (matching Yobuzo backend Japan timezone)
+    let jst = secs + 9 * 3600;
+    let days = jst.div_euclid(86_400);
+    let rem = jst.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    if date_only {
+        return format!("{y:04}-{m:02}-{d:02}");
+    }
+    if let Some(t) = time_override {
+        return format!("{y:04}-{m:02}-{d:02} {t}");
+    }
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+}
+
+fn pseudo_uuid_v4() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tid = std::thread::current().id();
+    let hash_input = format!("{nanos:?}-{tid:?}-{}", std::process::id());
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+    for b in hash_input.bytes() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x0100_0000_01b3);
+        h2 = h2.wrapping_mul(0x0001_0000_01b3) ^ (b as u64);
+    }
+    let b = ((h1 ^ nanos as u64) & 0xffff_ffff_ffff_ffff).to_be_bytes();
+    let c = ((h2 ^ (nanos >> 32) as u64) & 0xffff_ffff_ffff_ffff).to_be_bytes();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6] & 0x0f, b[7],
+        (c[0] & 0x3f) | 0x80, c[1], c[2], c[3], c[4], c[5], c[6], c[7]
+    )
+}
+
+fn parse_time_offset_secs(offset_raw: &str) -> i64 {
+    let s = offset_raw.trim();
+    if s.is_empty() {
+        return 0;
+    }
+    let (sign, rest) = if let Some(r) = s.strip_prefix('+') {
+        (1i64, r)
+    } else if let Some(r) = s.strip_prefix('-') {
+        (-1i64, r)
+    } else {
+        (1i64, s)
+    };
+    let (num_str, unit) = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|i| (&rest[..i], &rest[i..]))
+        .unwrap_or((rest, "s"));
+    let n: i64 = num_str.parse().unwrap_or(0);
+    let mul = match unit.to_ascii_lowercase().as_str() {
+        "d" => 86_400,
+        "h" => 3_600,
+        "m" => 60,
+        _ => 1,
+    };
+    sign * n * mul
+}
+
+fn resolve_template_str(input: &str, vars: &BTreeMap<String, Value>) -> String {
+    if !input.contains("{{") {
+        return input.to_string();
+    }
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("}}") {
+            let expr = after[..end].trim();
+            if expr.eq_ignore_ascii_case("uuid") {
+                out.push_str(&pseudo_uuid_v4());
+            } else if expr.eq_ignore_ascii_case("timestamp") {
+                out.push_str(&now_secs.to_string());
+            } else if let Some(spec) = expr.strip_prefix("now") {
+                let mut parts = spec.trim().splitn(2, ' ');
+                let off_or_time = parts.next().unwrap_or("");
+                let maybe_time = parts.next();
+                if off_or_time.starts_with('+') || off_or_time.starts_with('-') {
+                    let delta = parse_time_offset_secs(off_or_time);
+                    out.push_str(&format_epoch_jst(now_secs + delta, false, maybe_time));
+                } else if off_or_time.is_empty() {
+                    out.push_str(&format_epoch_jst(now_secs, false, maybe_time));
+                } else {
+                    out.push_str(&format_epoch_jst(now_secs, false, Some(off_or_time)));
+                }
+            } else if let Some(spec) = expr.strip_prefix("date") {
+                let delta = parse_time_offset_secs(spec);
+                out.push_str(&format_epoch_jst(now_secs + delta, true, None));
+            } else if let Some(v) = vars.get(expr) {
+                out.push_str(&value_to_param_str(v));
+            } else {
+                out.push_str("{{");
+                out.push_str(expr);
+                out.push_str("}}");
+            }
+            rest = &after[end + 2..];
+        } else {
+            out.push_str("{{");
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn resolve_templates_in_value(val: &Value, vars: &BTreeMap<String, Value>) -> Value {
+    match val {
+        Value::String(s) => Value::String(resolve_template_str(s, vars)),
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(|v| resolve_templates_in_value(v, vars)).collect())
+        }
+        Value::Object(map) => {
+            let mut out = Map::new();
+            for (k, v) in map {
+                out.insert(k.clone(), resolve_templates_in_value(v, vars));
+            }
+            Value::Object(out)
+        }
+        _ => val.clone(),
+    }
+}
+
+fn values_equal_loose(actual: &Value, expected: &Value) -> bool {
+    if actual == expected {
+        return true;
+    }
+    match (actual, expected) {
+        (Value::String(a), Value::Number(b)) => a.trim() == b.to_string(),
+        (Value::Number(a), Value::String(b)) => a.to_string() == b.trim(),
+        (Value::Bool(a), Value::String(b)) => a.to_string().eq_ignore_ascii_case(b.trim()),
+        (Value::String(a), Value::Bool(b)) => a.trim().eq_ignore_ascii_case(&b.to_string()),
+        _ => false,
+    }
+}
+
+fn evaluate_expect(
+    parsed_body: Option<&Value>,
+    expect_obj: &Map<String, Value>,
+    vars: &BTreeMap<String, Value>,
+) -> (Vec<Value>, bool) {
+    let mut results = Vec::new();
+    let mut all_passed = true;
+    for (path, raw_rule) in expect_obj {
+        let rule = resolve_templates_in_value(raw_rule, vars);
+        let actual = parsed_body.and_then(|pb| extract_by_dot_path(pb, path));
+        let (ok, reason) = match (&actual, &rule) {
+            (act, Value::Object(ops))
+                if ops.keys().any(|k| k.starts_with('$')) =>
+            {
+                let mut op_ok = true;
+                let mut reasons = Vec::new();
+                for (op, expected) in ops {
+                    match op.as_str() {
+                        "$eq" => {
+                            if !act.as_ref().map(|a| values_equal_loose(a, expected)).unwrap_or(false) {
+                                op_ok = false;
+                                reasons.push(format!("expected == {expected}"));
+                            }
+                        }
+                        "$ne" => {
+                            if act.as_ref().map(|a| values_equal_loose(a, expected)).unwrap_or(false) {
+                                op_ok = false;
+                                reasons.push(format!("expected != {expected}"));
+                            }
+                        }
+                        "$exists" => {
+                            let want = expected.as_bool().unwrap_or(true);
+                            let has = act.is_some() && !matches!(act, Some(Value::Null));
+                            if has != want {
+                                op_ok = false;
+                                reasons.push(format!("expected exists={want}"));
+                            }
+                        }
+                        "$in" => {
+                            let hit = expected
+                                .as_array()
+                                .map(|arr| {
+                                    act.as_ref()
+                                        .map(|a| arr.iter().any(|e| values_equal_loose(a, e)))
+                                        .unwrap_or(false)
+                                })
+                                .unwrap_or(false);
+                            if !hit {
+                                op_ok = false;
+                                reasons.push(format!("expected in {expected}"));
+                            }
+                        }
+                        "$contains" => {
+                            let needle = value_to_param_str(expected);
+                            let hit = act
+                                .as_ref()
+                                .map(|a| value_to_param_str(a).contains(&needle))
+                                .unwrap_or(false);
+                            if !hit {
+                                op_ok = false;
+                                reasons.push(format!("expected contains '{needle}'"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                (op_ok, reasons.join("; "))
+            }
+            (Some(a), expected) => {
+                let ok = values_equal_loose(a, expected);
+                (ok, if ok { String::new() } else { format!("expected {expected}, got {a}") })
+            }
+            (None, Value::Null) => (true, String::new()),
+            (None, expected) => (false, format!("path not found (expected {expected})")),
+        };
+        if !ok {
+            all_passed = false;
+        }
+        results.push(json!({
+            "path": path,
+            "expected": rule,
+            "actual": actual.unwrap_or(Value::Null),
+            "ok": ok,
+            "reason": reason,
+        }));
+    }
+    (results, all_passed)
+}
 
 fn state_path() -> PathBuf {
     config::data_dir().join("playground-state.json")
@@ -73,10 +327,20 @@ fn is_jwt(s: &str) -> bool {
     parts.len() == 3 && parts[0].starts_with("eyJ") && parts[1].starts_with("eyJ")
 }
 
+const MAX_FIELD_BYTES: usize = 2048;
+
 fn is_base64_chars(s: &str) -> bool {
-    !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-'))
+    let mut non_ws = 0usize;
+    for b in s.bytes() {
+        if matches!(b, b'\r' | b'\n' | b' ' | b'\t') {
+            continue;
+        }
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')) {
+            return false;
+        }
+        non_ws += 1;
+    }
+    non_ws > 0
 }
 
 fn is_media_key(key: &str) -> bool {
@@ -126,14 +390,51 @@ fn format_b64_placeholder(len: usize) -> String {
     format!("[base64 omitted: {:.1} KB]", approx_kb)
 }
 
+fn is_token_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "token" | "accesstoken" | "access_token" | "idtoken" | "id_token" | "refreshtoken" | "jwt" | "authorization"
+    )
+}
+
+fn trim_body_str_for_agent(body_opt: &Option<String>) -> Value {
+    let Some(raw) = body_opt.as_deref() else {
+        return Value::Null;
+    };
+    if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+        return trim_json_for_agent(&parsed, "body", false);
+    }
+    if is_base64_like("body", raw) {
+        return Value::String(format_b64_placeholder(raw.len()));
+    }
+    if raw.len() > MAX_FIELD_BYTES {
+        let mut end = MAX_FIELD_BYTES;
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        let kb = raw.len() as f64 / 1024.0;
+        return Value::String(format!("{} ...[truncated: {:.1} KB]", &raw[..end], kb));
+    }
+    Value::String(raw.to_string())
+}
+
 /// Recursively sanitize response JSON for Agent consumption:
 /// - Replace base64 image/file blobs with size placeholders (JWTs kept intact)
+/// - Cap non-token oversized strings (>2KB) to prevent HTML/SVG/stacktrace bloat
 /// - Truncate arrays to first element + count summary when `full_arrays == false`
 fn trim_json_for_agent(val: &Value, key: &str, full_arrays: bool) -> Value {
     match val {
         Value::String(s) => {
             if is_base64_like(key, s) {
                 Value::String(format_b64_placeholder(s.len()))
+            } else if !is_token_key(key) && !is_jwt(s.trim()) && s.len() > MAX_FIELD_BYTES {
+                let mut end = MAX_FIELD_BYTES;
+                while end > 0 && !s.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let kb = s.len() as f64 / 1024.0;
+                Value::String(format!("{} ...[truncated: {:.1} KB]", &s[..end], kb))
             } else {
                 val.clone()
             }
@@ -553,7 +854,16 @@ pub fn get_api_detail(args: &Value) -> Result<Value, String> {
             if wants("savedpayload") || wants("savedPayload") {
                 if let Some(id) = r.get("id").and_then(Value::as_str) {
                     if let Some(sp) = saved_payloads.and_then(|m| m.get(id)) {
-                        obj.insert("savedPayload".into(), sp.clone());
+                        let mut trimmed_sp = trim_json_for_agent(sp, "savedPayload", false);
+                        if let Some(bt) = sp.get("bodyText").and_then(Value::as_str) {
+                            let bt_opt = Some(bt.to_string());
+                            let sanitized_bt = trim_body_str_for_agent(&bt_opt);
+                            trimmed_sp["bodyText"] = match sanitized_bt {
+                                Value::String(s) => Value::String(s),
+                                other => Value::String(serde_json::to_string(&other).unwrap_or_default()),
+                            };
+                        }
+                        obj.insert("savedPayload".into(), trimmed_sp);
                     }
                 }
             }
@@ -602,12 +912,19 @@ pub fn get_playground_state() -> Result<Value, String> {
         scopes.insert(k.clone());
     }
 
+    const MAX_MCP_KEYS_PER_SCOPE: usize = 40;
+    const MAX_MCP_VALS_PER_KEY: usize = 3;
+
     let mut context_summary = Map::new();
     for scope in &scopes {
         let mut by_key: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut key_order: Vec<String> = Vec::new();
         if let Some(arr) = ctx_list.get(scope).and_then(Value::as_array) {
             for item in arr {
                 if let (Some(k), Some(v)) = (item.get("key").and_then(Value::as_str), item.get("value")) {
+                    if !by_key.contains_key(k) {
+                        key_order.push(k.to_string());
+                    }
                     by_key.entry(k.to_string()).or_default().push(json!({
                         "value": v,
                         "source": item.get("source").cloned().unwrap_or(Value::Null),
@@ -615,6 +932,40 @@ pub fn get_playground_state() -> Result<Value, String> {
                 }
             }
         }
+        let total_keys = by_key.len();
+        let is_priority_key = |k: &str| {
+            let low = k.to_ascii_lowercase();
+            matches!(low.as_str(), "token" | "accesstoken" | "access_token" | "idtoken" | "jwt")
+                || low.ends_with("id")
+                || low.ends_with("email")
+                || low.ends_with("phone")
+        };
+        let mut selected_keys: Vec<String> = Vec::new();
+        for k in &key_order {
+            if is_priority_key(k) && selected_keys.len() < MAX_MCP_KEYS_PER_SCOPE {
+                selected_keys.push(k.clone());
+            }
+        }
+        for k in &key_order {
+            if !selected_keys.contains(k) && selected_keys.len() < MAX_MCP_KEYS_PER_SCOPE {
+                selected_keys.push(k.clone());
+            }
+        }
+        let mut slim_keys = Map::new();
+        for k in &selected_keys {
+            if let Some(vals) = by_key.get(k) {
+                let kept: Vec<Value> = vals.iter().take(MAX_MCP_VALS_PER_KEY).cloned().collect();
+                let omitted = vals.len().saturating_sub(kept.len());
+                if omitted > 0 {
+                    let mut entry = kept;
+                    entry.push(json!({ "__truncatedValues": true, "omitted": omitted }));
+                    slim_keys.insert(k.clone(), Value::Array(entry));
+                } else {
+                    slim_keys.insert(k.clone(), Value::Array(kept));
+                }
+            }
+        }
+        let truncated_keys = total_keys.saturating_sub(selected_keys.len());
         let bucket = auth_by_scope.get(scope);
         let active_profile_id = bucket
             .and_then(|b| b.get("activeProfileId"))
@@ -659,7 +1010,9 @@ pub fn get_playground_state() -> Result<Value, String> {
                 "hasToken": has_token,
                 "activeProfileId": if active_profile_id.is_empty() { Value::Null } else { Value::String(active_profile_id.to_string()) },
                 "authProfiles": profiles_summary,
-                "keys": by_key,
+                "totalKeys": total_keys,
+                "truncatedKeys": truncated_keys,
+                "keys": slim_keys,
             }),
         );
     }
@@ -1047,9 +1400,309 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
 
     let mut temp_extracted: BTreeMap<String, Value> = BTreeMap::new();
     let mut step_results = Vec::new();
+    let mut finally_results = Vec::new();
     let mut all_ok = true;
+    let mut assertions_passed_count = 0usize;
+    let mut assertions_failed_count = 0usize;
 
-    for (idx, step) in steps.iter().enumerate() {
+    let finally_steps_vec: Vec<Value> = args
+        .get("finallySteps")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if finally_steps_vec.len() > MAX_FINALLY_STEPS {
+        return Err(format!("finallySteps 最多支持 {MAX_FINALLY_STEPS} 个清理步骤"));
+    }
+
+    let phases: Vec<(bool, &[Value])> = if !dry_run && !finally_steps_vec.is_empty() {
+        vec![(false, steps.as_slice()), (true, finally_steps_vec.as_slice())]
+    } else {
+        vec![(false, steps.as_slice())]
+    };
+
+    for (is_finally, phase_steps) in phases {
+      for (idx, step) in phase_steps.iter().enumerate() {
+        let delay_ms = step
+            .get("delayBeforeMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(MAX_DELAY_MS);
+        if !dry_run && delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+
+        // Phase 2: Parallel concurrency group (e.g. 2 drivers accepting the same order simultaneously)
+        if let Some(par_arr) = step.get("parallel").and_then(Value::as_array) {
+            if par_arr.is_empty() {
+                return Err(format!("step[{idx}].parallel 不能为空"));
+            }
+            if par_arr.len() > 5 {
+                return Err(format!("step[{idx}].parallel 单次最多并发 5 个子请求"));
+            }
+            struct PreparedReq {
+                sub_idx: usize,
+                api_label: String,
+                scope: String,
+                used_user: Value,
+                method: String,
+                full_url: String,
+                proxy_params: Value,
+                expect: Option<Map<String, Value>>,
+            }
+            let mut prepared: Vec<PreparedReq> = Vec::with_capacity(par_arr.len());
+            for (sub_idx, sub) in par_arr.iter().enumerate() {
+                let s_api = sub
+                    .get("api")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("step[{idx}].parallel[{sub_idx}] 缺少 api 字段"))?;
+                let Some(s_route) = find_route(routes, s_api) else {
+                    return Ok(json!({
+                        "ok": false,
+                        "code": "API_NOT_FOUND",
+                        "stepIndex": idx,
+                        "parallelIndex": sub_idx,
+                        "api": s_api,
+                        "message": format!("在 api-catalog.json 中未找到 API: {s_api}")
+                    }));
+                };
+                let s_method = s_route.get("method").and_then(Value::as_str).unwrap_or("GET").to_ascii_uppercase();
+                let s_path_raw = s_route.get("path").and_then(Value::as_str).unwrap_or("/");
+                let s_apps = route_apps(s_route);
+                let s_scope = sub
+                    .get("scope")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| step.get("scope").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+                    .or_else(|| override_scope.clone())
+                    .or_else(|| s_apps.first().cloned())
+                    .unwrap_or_else(|| "GLOBAL".to_string());
+                let s_params_res = sub.get("params").map(|v| resolve_templates_in_value(v, &temp_extracted));
+                let s_params_obj = s_params_res.as_ref().and_then(Value::as_object);
+                let mut s_final_path = s_path_raw.to_string();
+                let mut s_q = Vec::new();
+                if let Some(ep) = s_params_obj {
+                    for (k, v) in ep {
+                        let vs = value_to_param_str(v);
+                        let ph = format!("{{{k}}}");
+                        if s_final_path.contains(&ph) {
+                            s_final_path = s_final_path.replace(&ph, &vs);
+                        } else {
+                            s_q.push(format!("{k}={}", urlencoded_simple(&vs)));
+                        }
+                    }
+                }
+                let s_url = if s_q.is_empty() {
+                    format!("{base_url}{s_final_path}")
+                } else {
+                    format!("{base_url}{s_final_path}?{}", s_q.join("&"))
+                };
+                let mut s_headers = Map::new();
+                s_headers.insert("Content-Type".into(), json!("application/json"));
+                let s_hdrs_res = sub.get("headers").map(|v| resolve_templates_in_value(v, &temp_extracted));
+                if let Some(eh) = s_hdrs_res.as_ref().and_then(Value::as_object) {
+                    for (k, v) in eh {
+                        s_headers.insert(k.clone(), v.clone());
+                    }
+                }
+                let s_as_user = sub
+                    .get("asUser")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| global_as_user.clone());
+                let mut s_used_user = Value::Null;
+                let s_requires_auth = s_route.get("requiresAuth").and_then(Value::as_bool).unwrap_or(!is_likely_login_route(s_route));
+                let s_has_auth = s_headers.keys().any(|k| k.eq_ignore_ascii_case("authorization"));
+                if s_requires_auth && !s_has_auth {
+                    let s_bucket = state.get("authProfilesByScope").and_then(|m| m.get(&s_scope));
+                    let tok_found = if let Some(ref sel) = s_as_user {
+                        let Some(prof) = find_auth_profile(s_bucket, sel) else {
+                            return Ok(json!({
+                                "ok": false,
+                                "code": "USER_PROFILE_NOT_FOUND",
+                                "stepIndex": idx,
+                                "parallelIndex": sub_idx,
+                                "scope": s_scope,
+                                "asUser": sel,
+                                "message": format!("{s_scope} 作用域下未找到用户会话「{sel}」"),
+                                "availableProfiles": summarize_profiles(s_bucket),
+                            }));
+                        };
+                        let lbl = prof.get("label").and_then(Value::as_str).unwrap_or(sel);
+                        s_used_user = json!({
+                            "id": prof.get("id").cloned().unwrap_or(Value::Null),
+                            "label": lbl,
+                            "accountKey": prof.get("accountKey").cloned().unwrap_or(Value::Null),
+                        });
+                        prof.get("token").and_then(Value::as_str).map(str::to_string)
+                    } else {
+                        get_active_auth_profile(s_bucket)
+                            .and_then(|prof| {
+                                s_used_user = json!({
+                                    "id": prof.get("id").cloned().unwrap_or(Value::Null),
+                                    "label": prof.get("label").cloned().unwrap_or(Value::Null),
+                                    "accountKey": prof.get("accountKey").cloned().unwrap_or(Value::Null),
+                                });
+                                prof.get("token").and_then(Value::as_str).map(str::to_string)
+                            })
+                    };
+                    if let Some(tok) = tok_found {
+                        let bearer = if tok.starts_with("Bearer ") { tok } else { format!("Bearer {tok}") };
+                        s_headers.insert("Authorization".into(), json!(bearer));
+                    } else {
+                        return Ok(json!({
+                            "ok": false,
+                            "code": "TOKEN_REQUIRED",
+                            "stepIndex": idx,
+                            "parallelIndex": sub_idx,
+                            "scope": s_scope,
+                            "api": format!("{s_method} {s_path_raw}"),
+                            "message": format!("{s_scope} 作用域下没有可用 Token。"),
+                            "suggestedLoginApi": suggest_login_api(&s_scope),
+                        }));
+                    }
+                }
+                let s_body_res = sub.get("body").map(|v| resolve_templates_in_value(v, &temp_extracted));
+                let s_body_str: Option<String> = if matches!(s_method.as_str(), "GET" | "HEAD") {
+                    None
+                } else {
+                    s_body_res.as_ref().map(|eb| {
+                        if eb.is_string() { eb.as_str().unwrap_or("").to_string() } else { serde_json::to_string(eb).unwrap_or_default() }
+                    })
+                };
+                if route_mutates_data(s_route) && !allow_write && !dry_run {
+                    return Ok(json!({
+                        "ok": false,
+                        "code": "WRITE_CONFIRM_REQUIRED",
+                        "stepIndex": idx,
+                        "parallelIndex": sub_idx,
+                        "api": format!("{s_method} {s_path_raw}"),
+                        "message": "并发组中包含写操作，请确认后带 allowWrite=true 执行。",
+                        "preview": {
+                            "method": s_method,
+                            "url": s_url,
+                            "headers": s_headers,
+                            "body": trim_body_str_for_agent(&s_body_str),
+                        }
+                    }));
+                }
+                prepared.push(PreparedReq {
+                    sub_idx,
+                    api_label: format!("{s_method} {s_path_raw}"),
+                    scope: s_scope,
+                    used_user: s_used_user,
+                    method: s_method.clone(),
+                    full_url: s_url.clone(),
+                    proxy_params: json!({ "method": s_method, "url": s_url, "headers": s_headers, "body": s_body_str }),
+                    expect: sub.get("expect").and_then(Value::as_object).cloned(),
+                });
+            }
+
+            if dry_run {
+                step_results.push(json!({
+                    "index": idx,
+                    "parallel": true,
+                    "dryRun": true,
+                    "subSteps": prepared.iter().map(|pr| json!({
+                        "subIndex": pr.sub_idx,
+                        "api": pr.api_label,
+                        "scope": pr.scope,
+                        "usedUser": pr.used_user,
+                        "url": pr.full_url,
+                    })).collect::<Vec<_>>()
+                }));
+                continue;
+            }
+
+            let raw_results: Vec<(PreparedReq, Result<Value, String>)> = std::thread::scope(|s| {
+                let handles: Vec<_> = prepared
+                    .into_iter()
+                    .map(|pr| {
+                        s.spawn(move || {
+                            let r = playground::proxy_request(&pr.proxy_params).map_err(|e| e.message);
+                            (pr, r)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+
+            let mut sub_out = Vec::new();
+            let mut par_pass_cnt = 0usize;
+            for (pr, r) in raw_results {
+                match r {
+                    Ok(resp) => {
+                        let st = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
+                        let el = resp.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
+                        let rb = resp.get("body").and_then(Value::as_str).unwrap_or("");
+                        let pb: Option<Value> = serde_json::from_str(rb).ok();
+                        let (ass_out, ass_ok) = if let Some(ref exp) = pr.expect {
+                            let (list, ok) = evaluate_expect(pb.as_ref(), exp, &temp_extracted);
+                            for a in &list {
+                                if a.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                                    assertions_passed_count += 1;
+                                } else {
+                                    assertions_failed_count += 1;
+                                }
+                            }
+                            (Value::Array(list), ok)
+                        } else {
+                            (Value::Null, true)
+                        };
+                        let ok = (200..300).contains(&st) && ass_ok;
+                        if ok { par_pass_cnt += 1; }
+                        let trimmed = pb.as_ref().map(|v| trim_json_for_agent(v, "", full_arrays)).unwrap_or_else(|| Value::String(rb.to_string()));
+                        sub_out.push(json!({
+                            "subIndex": pr.sub_idx,
+                            "api": pr.api_label,
+                            "scope": pr.scope,
+                            "usedUser": pr.used_user,
+                            "status": st,
+                            "passed": ok,
+                            "elapsedMs": el,
+                            "assertions": ass_out,
+                            "response": trimmed,
+                        }));
+                    }
+                    Err(e) => {
+                        sub_out.push(json!({
+                            "subIndex": pr.sub_idx,
+                            "api": pr.api_label,
+                            "scope": pr.scope,
+                            "usedUser": pr.used_user,
+                            "status": 0,
+                            "passed": false,
+                            "error": e,
+                        }));
+                    }
+                }
+            }
+            let total_sub = sub_out.len();
+            let par_ok = par_pass_cnt == total_sub;
+            let entry = json!({
+                "index": idx,
+                "parallel": true,
+                "passed": par_ok,
+                "total": total_sub,
+                "passedCount": par_pass_cnt,
+                "failedCount": total_sub - par_pass_cnt,
+                "subSteps": sub_out,
+            });
+            if is_finally {
+                finally_results.push(entry);
+            } else {
+                step_results.push(entry);
+                if !par_ok {
+                    all_ok = false;
+                    if stop_on_error { break; }
+                }
+            }
+            continue;
+        }
+
         let api_spec = step
             .get("api")
             .and_then(Value::as_str)
@@ -1072,8 +1725,13 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
             .to_ascii_uppercase();
         let raw_path = route.get("path").and_then(Value::as_str).unwrap_or("/");
         let apps = route_apps(route);
-        let scope = override_scope
-            .clone()
+        let scope = step
+            .get("scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| override_scope.clone())
             .or_else(|| apps.first().cloned())
             .unwrap_or_else(|| "GLOBAL".to_string());
         let scope_entries: Vec<Value> = ctx_by_app
@@ -1087,9 +1745,18 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
             .get("useSavedPayload")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let explicit_params = step.get("params").and_then(Value::as_object);
-        let explicit_headers = step.get("headers").and_then(Value::as_object);
-        let explicit_body = step.get("body");
+        let explicit_params_resolved = step
+            .get("params")
+            .map(|v| resolve_templates_in_value(v, &temp_extracted));
+        let explicit_params = explicit_params_resolved.as_ref().and_then(Value::as_object);
+        let explicit_headers_resolved = step
+            .get("headers")
+            .map(|v| resolve_templates_in_value(v, &temp_extracted));
+        let explicit_headers = explicit_headers_resolved.as_ref().and_then(Value::as_object);
+        let explicit_body_resolved = step
+            .get("body")
+            .map(|v| resolve_templates_in_value(v, &temp_extracted));
+        let explicit_body = explicit_body_resolved.as_ref();
 
         // 1. Resolve parameters (savedPayload -> Context #1 -> temp_extracted -> explicit)
         let mut resolved_params: BTreeMap<String, String> = BTreeMap::new();
@@ -1369,7 +2036,7 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
                     "method": method,
                     "url": full_url,
                     "headers": headers,
-                    "body": body_str,
+                    "body": trim_body_str_for_agent(&body_str),
                 }
             }));
         }
@@ -1382,26 +2049,54 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
                 "method": method,
                 "url": full_url,
                 "headers": headers,
-                "body": body_str,
+                "body": trim_body_str_for_agent(&body_str),
                 "paramSources": param_sources,
                 "multiCandidates": multi_hints,
             }));
             continue;
         }
 
-        // 6. Execute via existing playground proxy (supports HTTPS + VPN proxy)
+        // 6. Execute via existing playground proxy (supports HTTPS + VPN proxy + optional pollUntil)
         let proxy_params = json!({
             "method": method,
             "url": full_url,
             "headers": headers,
             "body": body_str,
         });
-        let resp = playground::proxy_request(&proxy_params).map_err(|e| e.message)?;
-        let status = resp.get("status").and_then(Value::as_u64).unwrap_or(0);
-        let elapsed_ms = resp.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
-        let raw_body = resp.get("body").and_then(Value::as_str).unwrap_or("");
-
-        let parsed_body: Option<Value> = serde_json::from_str(raw_body).ok();
+        let poll_cfg = step.get("pollUntil").and_then(Value::as_object);
+        let poll_start = std::time::Instant::now();
+        let mut poll_attempts: u32 = 0;
+        let (resp, status, elapsed_ms, raw_body, parsed_body) = if let Some(pc) = poll_cfg {
+            let interval_ms = pc.get("intervalMs").and_then(Value::as_u64).unwrap_or(2000).max(500).min(30_000);
+            let timeout_ms = pc.get("timeoutMs").and_then(Value::as_u64).unwrap_or(30_000).min(MAX_DELAY_MS);
+            let poll_expect = pc.get("expect").and_then(Value::as_object);
+            loop {
+                poll_attempts += 1;
+                let r = playground::proxy_request(&proxy_params).map_err(|e| e.message)?;
+                let st = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+                let el = r.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
+                let rb = r.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+                let pb: Option<Value> = serde_json::from_str(&rb).ok();
+                let cond_met = if let Some(pe) = poll_expect {
+                    evaluate_expect(pb.as_ref(), pe, &temp_extracted).1
+                } else {
+                    (200..300).contains(&st)
+                };
+                if cond_met || poll_start.elapsed().as_millis() as u64 >= timeout_ms {
+                    break (r, st, el, rb, pb);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+            }
+        } else {
+            let r = playground::proxy_request(&proxy_params).map_err(|e| e.message)?;
+            let st = r.get("status").and_then(Value::as_u64).unwrap_or(0);
+            let el = r.get("elapsedMs").and_then(Value::as_u64).unwrap_or(0);
+            let rb = r.get("body").and_then(Value::as_str).unwrap_or("").to_string();
+            let pb: Option<Value> = serde_json::from_str(&rb).ok();
+            (r, st, el, rb, pb)
+        };
+        let poll_elapsed_ms = if poll_cfg.is_some() { poll_start.elapsed().as_millis() as u64 } else { 0 };
+        let raw_body = raw_body.as_str();
 
         // 7. Extract tokens & user-requested fields on FULL ORIGINAL response BEFORE trimming
         let mut step_extracted: BTreeMap<String, Value> = BTreeMap::new();
@@ -1504,21 +2199,50 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
             (Value::String(raw_body.to_string()), false)
         };
 
-        step_results.push(json!({
+        // 7b. Evaluate business assertions (`expect`) against FULL ORIGINAL response
+        let (assertions_out, step_assert_ok) = if let Some(exp_obj) = step.get("expect").and_then(Value::as_object) {
+            let (res_list, ok) = evaluate_expect(parsed_body.as_ref(), exp_obj, &temp_extracted);
+            for a in &res_list {
+                if a.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                    assertions_passed_count += 1;
+                } else {
+                    assertions_failed_count += 1;
+                }
+            }
+            (Value::Array(res_list), ok)
+        } else {
+            (Value::Null, true)
+        };
+
+        let http_ok = (200..300).contains(&status);
+        let step_passed = http_ok && step_assert_ok;
+
+        let step_entry = json!({
             "index": idx,
             "api": format!("{method} {raw_path}"),
             "scope": scope,
             "usedUser": used_user,
+            "delayBeforeMs": delay_ms,
+            "pollAttempts": poll_attempts,
+            "pollElapsedMs": poll_elapsed_ms,
             "url": full_url,
             "paramSources": param_sources,
             "multiCandidates": multi_hints,
             "status": status,
+            "passed": step_passed,
             "elapsedMs": elapsed_ms,
             "error": resp.get("error").cloned().unwrap_or(Value::Null),
+            "assertions": assertions_out,
             "extracted": step_extracted,
             "truncated": truncated,
             "response": resp_out,
-        }));
+        });
+
+        if is_finally {
+            finally_results.push(step_entry);
+            continue;
+        }
+        step_results.push(step_entry);
 
         if status == 401 || status == 403 {
             all_ok = false;
@@ -1534,13 +2258,17 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
             }));
         }
 
-        if !(200..300).contains(&status) {
+        if !step_passed {
             all_ok = false;
             if stop_on_error {
                 break;
             }
         }
+      }
     }
+
+    let passed_steps = step_results.iter().filter(|s| s.get("passed").and_then(Value::as_bool).unwrap_or(false)).count();
+    let failed_steps = step_results.len().saturating_sub(passed_steps);
 
     Ok(json!({
         "ok": all_ok,
@@ -1549,7 +2277,16 @@ pub fn run_playground_apis(args: &Value) -> Result<Value, String> {
             "isTestEnv": true,
         },
         "dryRun": dry_run,
-        "steps": step_results
+        "summary": {
+            "totalSteps": step_results.len(),
+            "passedSteps": passed_steps,
+            "failedSteps": failed_steps,
+            "assertionsPassed": assertions_passed_count,
+            "assertionsFailed": assertions_failed_count,
+            "finallyExecuted": finally_results.len(),
+        },
+        "steps": step_results,
+        "finallyResults": finally_results
     }))
 }
 

@@ -170,6 +170,81 @@ pub fn get_catalog() -> Result<Value, PluginError> {
     }))
 }
 
+pub fn save_catalog_route(params: &Value) -> Result<Value, PluginError> {
+    let target_id = params
+        .get("routeId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let next_route = params
+        .get("route")
+        .cloned()
+        .ok_or_else(|| PluginError::new(-32602, "缺少 route 对象参数"))?;
+    if !next_route.is_object() {
+        return Err(PluginError::new(-32602, "route 必须是 JSON 对象"));
+    }
+
+    let current = get_catalog()?;
+    let raw_catalog = current
+        .get("catalogJson")
+        .and_then(Value::as_str)
+        .ok_or_else(|| PluginError::new(-32000, "无法读取当前 api-catalog.json"))?;
+    let mut catalog_val: Value = serde_json::from_str(raw_catalog)
+        .map_err(|e| PluginError::new(-32000, format!("解析 api-catalog.json 失败: {e}")))?;
+
+    let routes = catalog_val
+        .get_mut("routes")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| PluginError::new(-32000, "api-catalog.json 中缺少 routes 数组"))?;
+
+    let next_id = next_route
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let lookup_id = if !target_id.is_empty() {
+        target_id.as_str()
+    } else {
+        next_id.as_str()
+    };
+
+    let idx = routes.iter().position(|r| {
+        r.get("id").and_then(Value::as_str) == Some(lookup_id)
+    });
+
+    if let Some(i) = idx {
+        routes[i] = next_route.clone();
+    } else {
+        return Err(PluginError::new(
+            -32000,
+            format!("未在 api-catalog.json 中找到 route: {lookup_id}"),
+        ));
+    }
+
+    let dyn_path = dynamic_catalog_path();
+    if let Some(parent) = dyn_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| PluginError::new(-32000, format!("创建目录失败: {e}")))?;
+    }
+    if dyn_path.is_file() {
+        let bak_path = dyn_path.with_extension("json.bak");
+        let _ = fs::copy(&dyn_path, &bak_path);
+    }
+
+    let out = serde_json::to_string_pretty(&catalog_val)
+        .map_err(|e| PluginError::new(-32000, format!("序列化失败: {e}")))?;
+    fs::write(&dyn_path, out)
+        .map_err(|e| PluginError::new(-32000, format!("写入 api-catalog.json 失败: {e}")))?;
+
+    Ok(json!({
+        "ok": true,
+        "path": dyn_path.to_string_lossy(),
+        "route": next_route,
+    }))
+}
+
 pub fn load_catalog_routes_for_monitor() -> Option<(String, String, Value)> {
     let dyn_path = dynamic_catalog_path();
     if dyn_path.is_file() {

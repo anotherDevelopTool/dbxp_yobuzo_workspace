@@ -703,6 +703,7 @@ impl PluginHandler for DashboardPlugin {
                 }))
             }
             "dashboard/playground/catalog/get" => playground::get_catalog(),
+            "dashboard/playground/catalog/route/save" => playground::save_catalog_route(&params),
             "dashboard/playground/paths/get" => playground::get_paths(),
             "dashboard/playground/regenerate" => playground::regenerate(&params),
             "dashboard/playground/proxy" => playground::proxy_request(&params),

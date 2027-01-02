@@ -246,18 +246,27 @@ pub fn mcp_tools() -> Value {
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "api": { "type": "string", "description": "route id、path 或 'METHOD /path'" },
+                                    "api": { "type": "string", "description": "route id、path 或 'METHOD /path'（与 parallel 二选一）。" },
+                                    "scope": { "type": "string", "description": "可选：覆盖本步骤使用的 Context/Auth Scope（如 YOBUZO_USER / YOBUZO_PLUS）。" },
                                     "asUser": { "type": "string", "description": "可选：覆盖本步骤使用的登录用户（支持单次编排跨用户调用，如乘客A下单→司机B接单）。" },
                                     "saveAsLabel": { "type": "string", "description": "可选：登录步骤配合 persistContext=true 时，将该用户会话命名并保存到多用户会话池。" },
-                                    "params": { "type": "object", "description": "显式覆盖的 path/query 参数" },
+                                    "delayBeforeMs": { "type": "integer", "description": "可选：执行本步前等待毫秒数（上限 120000ms，dryRun 时跳过）。" },
+                                    "pollUntil": { "type": "object", "description": "可选：条件轮询：{ expect: {...}, intervalMs: 2000, timeoutMs: 30000 }；持续重试直到 expect 成立或超时。" },
+                                    "parallel": { "type": "array", "items": { "type": "object" }, "description": "可选：并发执行组（最多 5 个子请求，如 2 个司机同时抢单测试竞态）。" },
+                                    "params": { "type": "object", "description": "显式覆盖的 path/query 参数（支持 {{var}}、{{now+2d 09:00:00}}、{{date+2d}}、{{uuid}}）。" },
                                     "headers": { "type": "object", "description": "显式覆盖的请求头" },
-                                    "body": { "description": "显式覆盖的请求体（对象或字符串）" },
+                                    "body": { "description": "显式覆盖的请求体（对象或字符串，支持 {{var}}、{{now+2d 09:00:00}}、{{uuid}} 模板变量）。" },
                                     "extract": { "type": "object", "description": "从原始完整响应提取变量给后续步骤：{ 变量名: 'dot.path[0].field' }" },
+                                    "expect": { "type": "object", "description": "业务断言：{ 'status': '1', 'data.id': { '$exists': true } }；支持 $eq/$ne/$in/$contains/$exists。" },
                                     "useSavedPayload": { "type": "boolean", "description": "是否复用 Playground 已保存的请求参数（默认 true）" }
-                                },
-                                "required": ["api"]
+                                }
                             },
                             "description": "有序执行的 API 步骤列表（1~10 步）。"
+                        },
+                        "finallySteps": {
+                            "type": "array",
+                            "items": { "type": "object" },
+                            "description": "可选：清理步骤列表（0~5 步，格式同 steps）；无论主步骤成功或失败都会执行（如取消测试订单）。"
                         },
                         "dryRun": { "type": "boolean", "description": "仅预检并预览最终请求，不真实发送（默认 false）。" },
                         "allowWrite": { "type": "boolean", "description": "允许执行写操作（默认 false）。" },

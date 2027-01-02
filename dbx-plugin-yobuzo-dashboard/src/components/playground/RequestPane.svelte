@@ -4,10 +4,12 @@
   import SchemaView from "./SchemaView.svelte";
   import SqlHandlerView from "./SqlHandlerView.svelte";
   import FlowChartView from "./FlowChartView.svelte";
+  import RouteJsonEditor from "./RouteJsonEditor.svelte";
 
   let { store, onNotify } = $props();
 
   let activeTab = $state("body"); // body | params | headers | schema | sql | flow
+  let jsonEditMode = $state(false);
   let formExpandSignal = $state(0);
   let formCollapseSignal = $state(0);
   let jsonCopied = $state(false);
@@ -140,17 +142,41 @@
       </button>
       <button
         type="button"
-        class="req-btn outline"
+        class="req-ico-btn amber"
         onclick={handleAutoFill}
-        title="現在の App コンテキストからパラメータと Body を自動補完"
+        title="自動補完：从当前 App 上下文自动填充参数与 Body"
+        aria-label="自動補完"
       >
-        自動補完
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8L19 13M17.8 6.2L19 5M3 21l9-9M12.2 6.2L11 5" />
+        </svg>
+      </button>
+      <button
+        type="button"
+        class="req-ico-btn indigo"
+        class:editing={jsonEditMode}
+        onclick={() => (jsonEditMode = !jsonEditMode)}
+        title={jsonEditMode ? "退出编辑并返回请求视图" : "编辑当前 API（api-catalog.json + playground-state.json）"}
+        aria-label="編集"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </svg>
       </button>
       <button type="button" class="req-btn send" disabled={store.sending} onclick={handleSend}>
         {store.sending ? "送信中..." : "送信"}
       </button>
     </div>
 
+    {#if jsonEditMode}
+      <RouteJsonEditor
+        {store}
+        {route}
+        {onNotify}
+        onClose={() => (jsonEditMode = false)}
+      />
+    {:else}
     <!-- Request Tabs -->
     <div class="req-tabs">
       <button type="button" class:active={activeTab === "body"} onclick={() => (activeTab = "body")}>
@@ -442,6 +468,7 @@
         <FlowChartView {route} />
       {/if}
     </div>
+    {/if}
   </div>
 {/if}
 
@@ -515,6 +542,46 @@
   .req-btn.outline:hover {
     border-color: #93c5fd;
     background: var(--pg-hover, #f8fafc);
+  }
+  .req-btn.outline.editing {
+    border-color: #2563eb;
+    background: rgba(37, 99, 235, 0.1);
+    color: #2563eb;
+  }
+  .req-ico-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    transition: all 0.14s ease;
+  }
+  .req-ico-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+  .req-ico-btn.amber {
+    color: #d97706;
+    background: rgba(245, 158, 11, 0.12);
+    border-color: rgba(245, 158, 11, 0.3);
+  }
+  .req-ico-btn.amber:hover {
+    background: rgba(245, 158, 11, 0.22);
+  }
+  .req-ico-btn.indigo {
+    color: #4f46e5;
+    background: rgba(99, 102, 241, 0.12);
+    border-color: rgba(99, 102, 241, 0.3);
+  }
+  .req-ico-btn.indigo:hover,
+  .req-ico-btn.indigo.editing {
+    background: rgba(79, 70, 229, 0.22);
+    border-color: #4f46e5;
   }
   .req-btn.send {
     border: 1px solid #2563eb;
